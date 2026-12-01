@@ -1,5 +1,5 @@
 #!/bin/bash
-# Windows x86-64 build from Linux: build/win/eowrecomp.exe (+ eowgame.dll when generated/ exists) and
+# Windows x86-64 build from Linux: build/win/eowrecomp.exe (+ cozygame.dll when generated/ exists) and
 # build/win/dist/EoWRecomp/ with the DLLs it needs. Needs build/zig-full (zig 0.17, see docs/STATUS.md) and
 # tools/windows/fetch_deps.sh run once. Game code: the same generated/ as Linux (x86-64, portable SIMD).
 set -euo pipefail
@@ -17,7 +17,7 @@ make -j"$(nproc)" WINCROSS=1 B=build/win DEPS="$P" "$@"
 OUT=build/win/dist/EoWRecomp
 rm -rf "$OUT" && mkdir -p "$OUT"
 cp build/win/eowrecomp.exe "$OUT/"
-[ -f build/win/eowgame.dll ] && cp build/win/eowgame.dll build/win/eowgame.dll.id "$OUT/"
+[ -f build/win/cozygame.dll ] && cp build/win/cozygame.dll build/win/cozygame.dll.id "$OUT/"
 for dll in SDL3 libshaderc_shared libSPIRV-Tools libSPIRV-Tools-opt glslang SPIRV libglslang-default-resource-limits \
            libstdc++-6 libgcc_s_seh-1 libwinpthread-1 libiconv-2 libcharset-1; do
     [ -f "$D/ucrt64/bin/$dll.dll" ] && cp "$D/ucrt64/bin/$dll.dll" "$OUT/"

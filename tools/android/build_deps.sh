@@ -1,15 +1,15 @@
 #!/bin/bash
-# tools/android/build_deps.sh: what the Android app builds against, from pinned sources into build/android/deps
+# tools/android/build_deps.sh: what the Android app builds against, from pinned sources into out/android/deps
 # (arm64-v8a, API 30): an LGPL-only FFmpeg with just what the game's movies need (the configuration of
 # tools/linux/build_deps.sh, static), shaderc (GLSL -> SPIR-V, one static library), and the headers: Vulkan, Vulkan
 # Memory Allocator, volk (Vulkan loaded at run time: drivers older than 1.3 and custom drivers). SDL3 is unpacked into
-# build/android/SDL3 and built by the app's CMake (android/app/CMakeLists.txt) with its Java sources.
-# Each part is skipped when its output exists (delete build/android/deps to redo).
+# out/android/SDL3 and built by the app's CMake (android/app/CMakeLists.txt) with its Java sources.
+# Each part is skipped when its output exists (delete out/android/deps to redo).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-S=$PWD/build/android/src
-P=$PWD/build/android/deps
-W=$PWD/build/android/work
+S=$PWD/out/android/src
+P=$PWD/out/android/deps
+W=$PWD/out/android/work
 mkdir -p "$S" "$P/include" "$P/lib" "$W"
 JOBS=$(sysctl -n hw.ncpu 2>/dev/null || nproc)
 API=30
@@ -47,9 +47,9 @@ fetch https://github.com/bylaws/libadrenotools/archive/8fae8ce254dfc1344527e0530
 fetch https://github.com/bylaws/liblinkernsbypass/archive/aa3975893d83ef1bc84c321ec60c65fbf1287887.tar.gz \
       da1128c8aa771c4d24766b53a47822d0717baa5c536ca8491220402942b80638 liblinkernsbypass-aa39758.tar.gz
 
-if [ ! -f build/android/SDL3/CMakeLists.txt ]; then
-    rm -rf build/android/SDL3 && mkdir -p build/android/SDL3
-    tar -xf "$S/SDL3-3.4.18.tar.gz" -C build/android/SDL3 --strip-components 1
+if [ ! -f out/android/SDL3/CMakeLists.txt ]; then
+    rm -rf out/android/SDL3 && mkdir -p out/android/SDL3
+    tar -xf "$S/SDL3-3.4.18.tar.gz" -C out/android/SDL3 --strip-components 1
 fi
 if [ ! -f "$P/include/vulkan/vulkan.h" ]; then
     unpack Vulkan-Headers-1.4.350.1.tar.gz vulkan-headers
@@ -63,10 +63,10 @@ if [ ! -f "$P/include/volk/volk.c" ]; then
     unpack volk-1.4.350.1.tar.gz volk
     mkdir -p "$P/include/volk" && cp "$W/volk/volk.h" "$W/volk/volk.c" "$W/volk/LICENSE.md" "$P/include/volk/"
 fi
-if [ ! -f build/android/adrenotools/CMakeLists.txt ]; then
-    rm -rf build/android/adrenotools && mkdir -p build/android/adrenotools/lib/linkernsbypass
-    tar -xf "$S/libadrenotools-8fae8ce.tar.gz" -C build/android/adrenotools --strip-components 1
-    tar -xf "$S/liblinkernsbypass-aa39758.tar.gz" -C build/android/adrenotools/lib/linkernsbypass --strip-components 1
+if [ ! -f out/android/adrenotools/CMakeLists.txt ]; then
+    rm -rf out/android/adrenotools && mkdir -p out/android/adrenotools/lib/linkernsbypass
+    tar -xf "$S/libadrenotools-8fae8ce.tar.gz" -C out/android/adrenotools --strip-components 1
+    tar -xf "$S/liblinkernsbypass-aa39758.tar.gz" -C out/android/adrenotools/lib/linkernsbypass --strip-components 1
 fi
 
 # FFmpeg: static, LGPL only, just the movies' codecs (WebM: VP9 + Vorbis; the rest as on the other systems)

@@ -1,4 +1,4 @@
-package com.eowrecomp.android;
+package com.cozyrecomp.android;
 
 import android.app.Notification;
 import android.app.NotificationChannel;

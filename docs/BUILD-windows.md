@@ -20,7 +20,7 @@ From an MSYS2 UCRT64 shell, or Git Bash with MSYS2 first on PATH:
 
     export PATH="/c/msys64/ucrt64/bin:/c/msys64/usr/bin:$PATH"
     make gen        # once: recompile the game from extracted/exefs (your own game files; see the start screen)
-    make -j         # -> build/eowrecomp.exe and the game code library build/eowgame.dll
+    make -j         # -> build/eowrecomp.exe and the game code library build/cozygame.dll
 
 Without `generated/` only the app is built: the start screen builds the game code itself when you set up the game
 files (as for players), given the generator and the compiler (`make gen-helper`, `tools/fetch_zig.sh`).

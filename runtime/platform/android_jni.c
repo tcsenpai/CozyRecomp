@@ -1,4 +1,4 @@
-// The Java side of the Android app (android/app/src/main/java/com/eowrecomp/android/EowActivity.java): calls into it
+// The Java side of the Android app (android/app/src/main/java/com/cozyrecomp/android/EowActivity.java): calls into it
 // through SDL's JNI environment and activity, and its native methods. (After LASRecomp-Android-Plus, MIT.)
 #include <SDL3/SDL.h>
 #include <jni.h>
@@ -123,7 +123,7 @@ void android_build_progress(int percent, const char *text) {
     (*env)->DeleteLocalRef(env, cls);
 }
 
-JNIEXPORT void JNICALL Java_com_eowrecomp_android_EowActivity_nativeFolderPicked(JNIEnv *env, jclass cls, jstring name) {
+JNIEXPORT void JNICALL Java_com_cozyrecomp_android_EowActivity_nativeFolderPicked(JNIEnv *env, jclass cls, jstring name) {
     (void)cls;
     const char *s = name ? (*env)->GetStringUTFChars(env, name, NULL) : NULL;
     if (g_pick_cb) g_pick_cb(s);

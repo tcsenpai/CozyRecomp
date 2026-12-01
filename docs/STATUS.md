@@ -160,7 +160,7 @@ raw_x = 1080 - y, raw_y = x).
 ### Como testar no Android
 `tools/android/build_deps.sh`, `(cd android && ./gradlew assembleDebug)`, `tools/android/build_game.sh extracted --apk`,
 `adb install -r android/app/build/outputs/apk/debug/app-debug.apk` (a release alpha_1 tem outra chave: desinstalar
-antes). Log: `Android/data/com.eowrecomp.android/files/eowrecomp.log` ou `adb logcat -s EoWRecomp`. Gradle 8.14 não
+antes). Log: `Android/data/com.cozyrecomp.android/files/eowrecomp.log` ou `adb logcat -s EoWRecomp`. Gradle 8.14 não
 roda no Java 25: usar um JDK 21.
 
 ## Sessão 3 (2026-10-20, MacBook Air M1 8 GB, macOS 27): macOS e Android
@@ -253,7 +253,7 @@ Linux** (Intel Iris Xe, Mesa ANV). Metal não foi tocado nem testado.
    (imagens por passe) para achar o draw.
 3. Dois compute shaders sem tradução (RED com min/max assinado; `SUST` `eb20…`): 128 dispatches pulados.
 4. Áudio não verificado a ouvido; save não testado (o diretório monta).
-5. **Windows**: o `.exe` cruzado linka (7 exports para a DLL do jogo); a compilação da `eowgame.dll` foi
+5. **Windows**: o `.exe` cruzado linka (7 exports para a DLL do jogo); a compilação da `cozygame.dll` foi
    interrompida a pedido do usuário em 44%. Rodar `tools/windows/build.sh all` de novo (só recompila o que falta) e
    testar no Windows.
 

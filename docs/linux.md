@@ -42,7 +42,7 @@ Then from the repo root:
     python3 -m venv tools/venv && tools/venv/bin/pip install lz4 capstone unicorn
     make -j         # the start screen only (no game code yet): set up the game files there, or put extracted/ here
     make gen        # once: recompile the game from your own game files
-    make -j         # -> build/eowrecomp and the game code library build/eowgame.so
+    make -j         # -> build/eowrecomp and the game code library build/cozygame.so
 
 Run `./build/eowrecomp` from the repo root: with `extracted/` in the starting folder it uses that folder for
 everything (dev mode) instead of `~/.local/share/eowrecomp`.

@@ -1,4 +1,4 @@
-; What the game code library (eowgame.dll) imports from eowrecomp.exe: RT_API in runtime/cpu.h.
+; What the game code library (cozygame.dll) imports from eowrecomp.exe: RT_API in runtime/cpu.h.
 LIBRARY eowrecomp.exe
 EXPORTS
     rt_dispatch

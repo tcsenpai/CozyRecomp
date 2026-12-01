@@ -24,7 +24,7 @@
 #define HLE_HEAP     GUEST(0x7092000000ull)   // guest-visible memory owned by host code
 #define HLE_HEAP_SIZE 0x000E000000ull
 #define ALIAS_BASE   GUEST(0x7100000000ull)   // alias region (svcMapMemory targets)
-#define ALIAS_SIZE   0x0100000000ull
+#define ALIAS_SIZE   0x0140000000ull   // 5 GB, up to HEAP_BASE: Cozy Grove (Unity) asks nn::os::AllocateAddressRegion for ~3.2 GB, which the SDK rounds to a 4 GB block
 #define HEAP_BASE    GUEST(0x7240000000ull)
 #define HEAP_MAX     0x00D0000000ull   // 3.25 GB
 

@@ -64,7 +64,7 @@ t0=$(date +%s)
 start_app EOWRECOMP_LAUNCHER_EXTRACT="$REPO/extracted"
 wait_app 1800
 mv "$O/root/eowrecomp.log" "$O/setup.log" 2>/dev/null
-lib=$(ls "$O/root/extracted"/eowgame.* 2>/dev/null | head -1)
+lib=$(ls "$O/root/extracted"/cozygame.* 2>/dev/null | head -1)
 if grep -q '\[launcher\] setup: .* -> READY' "$O/setup.log" && [ -n "$lib" ]; then
     report PASS "setup: game files and game code built ($(( $(date +%s) - t0 )) s, $(basename "$lib") $(du -m "$lib" | cut -f1) MB)"
 else

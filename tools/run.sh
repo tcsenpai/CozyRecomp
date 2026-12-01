@@ -21,5 +21,5 @@ for i in $(seq 1 "$SECS"); do sleep 1; kill -0 $PID 2>/dev/null || break; done
 kill -9 $PID 2>/dev/null && echo "(still running after ${SECS}s, killed)"
 wait $PID 2>/dev/null
 grep -v "^\[svc\]" "$LOG" | grep -v "host backtrace" | tail -"${TAIL:-40}"
-grep -q "eowgame.so+" "$LOG" && { echo "guest call stack:"; (cd tools && ./venv/bin/python symgame.py "../$LOG"); }
+grep -q "cozygame.so+" "$LOG" && { echo "guest call stack:"; (cd tools && ./venv/bin/python symgame.py "../$LOG"); }
 exit 0

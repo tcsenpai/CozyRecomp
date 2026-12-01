@@ -6,7 +6,7 @@
 //   1. EOWRECOMP_DATA_ROOT (tests, scratch installs)
 //   2. dev / portable mode: the starting directory already has extracted/ (a source checkout: `./build/eowrecomp
 //      extracted`, the test scripts) - used as is
-//   3. macOS: ~/Library/Application Support/com.eowrecomp.eowrecomp (the .app bundle itself is never written to)
+//   3. macOS: ~/Library/Application Support/com.cozyrecomp.eowrecomp (the .app bundle itself is never written to)
 //      Windows: the folder of the .exe (portable, no installer); refuses to start, with a message, if not writable
 //      Linux: $XDG_DATA_HOME/eowrecomp (~/.local/share/eowrecomp)
 //
@@ -20,7 +20,7 @@
 extern "C" {
 #endif
 
-#define RT_BUNDLE_ID "com.eowrecomp.eowrecomp"
+#define RT_BUNDLE_ID "com.cozyrecomp.eowrecomp"
 
 void rt_paths_init(void);         // first thing in main(), after plat_init
 const char *rt_data_root(void);   // absolute

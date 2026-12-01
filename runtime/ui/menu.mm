@@ -515,8 +515,8 @@ static void tab_quit(float scale, bool in_game) {
         ask = 0;
     const char *lost = in_game ? "\n\nProgress since your last save is lost." : "";
     char d1[200], d2[200];
-    snprintf(d1, sizeof d1, "Leaves the game and goes back to the EoWRecomp start screen.%s", lost);
-    snprintf(d2, sizeof d2, "Closes EoWRecomp.%s", lost);
+    snprintf(d1, sizeof d1, "Leaves the game and goes back to the CozyRecomp start screen.%s", lost);
+    snprintf(d2, sizeof d2, "Closes CozyRecomp.%s", lost);
     opt_begin("##quit", scale);
     opt_section("Quit");
     if (!ask) {

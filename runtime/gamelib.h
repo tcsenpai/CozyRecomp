@@ -10,16 +10,16 @@
 #include "modules.h"
 
 #if defined(_WIN32)
-#define GAMELIB_NAME "eowgame.dll"
+#define GAMELIB_NAME "cozygame.dll"
 #define GAMELIB_EXPORT __declspec(dllexport)
 #elif defined(__ANDROID__)
-#define GAMELIB_NAME "libeowgame.so"  // (the lib*.so name an APK's libraries need)
+#define GAMELIB_NAME "libcozygame.so"  // (the lib*.so name an APK's libraries need)
 #define GAMELIB_EXPORT __attribute__((visibility("default")))
 #elif defined(__APPLE__)
-#define GAMELIB_NAME "eowgame.dylib"
+#define GAMELIB_NAME "cozygame.dylib"
 #define GAMELIB_EXPORT __attribute__((visibility("default")))
 #else
-#define GAMELIB_NAME "eowgame.so"
+#define GAMELIB_NAME "cozygame.so"
 #define GAMELIB_EXPORT __attribute__((visibility("default")))
 #endif
 
@@ -46,7 +46,7 @@ typedef struct {
 
 // The library's one exported function (tools/gamelib_entry.c).
 typedef const GameLibTables *(*GameLibEntry)(void);
-#define GAMELIB_ENTRY "eowgame_tables"
+#define GAMELIB_ENTRY "cozygame_tables"
 
 #ifdef __cplusplus
 extern "C" {

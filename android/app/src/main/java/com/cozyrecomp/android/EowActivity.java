@@ -1,4 +1,4 @@
-package com.eowrecomp.android;
+package com.cozyrecomp.android;
 
 import android.content.ContentResolver;
 import android.content.Intent;
@@ -28,7 +28,7 @@ import java.util.Locale;
 // tree of documents, not a path). The package itself is never copied: the runtime reads it through a file descriptor
 // (runtime/nxpkg.c, openDocument). After LASRecomp-Android-Plus's LasActivity (MIT).
 public class EowActivity extends SDLActivity {
-    private static final String TAG = "EoWRecomp";
+    private static final String TAG = "CozyRecomp";
     private static final int PICK_FOLDER = 4100;
     private static Uri sTree;  // the folder picked last (read permission kept across restarts)
 

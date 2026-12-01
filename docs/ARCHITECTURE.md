@@ -8,8 +8,8 @@ ferramentas rodadas sobre o dump (comandos na seção final), não de estimativa
 
 ```
 XCI ──hactool──> NCAs ──tools/nca_extract.py──> extracted/exefs (NSOs) + extracted/romfs
-extracted/exefs/<módulo> ──tools/gen.py──> generated/<módulo>/*.c ──clang──> eowgame.{so,dll,dylib}
-runtime (eowrecomp[.exe]) ── carrega NSOs na memória do guest, reloca, dlopen(eowgame) ── nn::init::Start
+extracted/exefs/<módulo> ──tools/gen.py──> generated/<módulo>/*.c ──clang──> cozygame.{so,dll,dylib}
+runtime (eowrecomp[.exe]) ── carrega NSOs na memória do guest, reloca, dlopen(cozygame) ── nn::init::Start
 ```
 
 ### Recompilador (Python, `tools/`)
@@ -36,7 +36,7 @@ runtime (eowrecomp[.exe]) ── carrega NSOs na memória do guest, reloca, dlop
   `test_astc.*`, `test_vk_pipelines.*`.
 
 ### Código do jogo como biblioteca separada (não estava na descrição)
-O código gerado compila para `eowgame.so/.dll/.dylib`, carregado em runtime (`gamelib.c`, entrada
+O código gerado compila para `cozygame.so/.dll/.dylib`, carregado em runtime (`gamelib.c`, entrada
 `tools/gamelib_entry.c`, id = hash do gerador + headers + flags). O executável não contém código do jogo; a tela
 inicial pode gerar e compilar a biblioteca na máquina do usuário (`gamebuild.c`, gerador empacotado com PyInstaller,
 `zig cc` como compilador).

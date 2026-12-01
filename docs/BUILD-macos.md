@@ -33,7 +33,7 @@ and `prod.keys` - only the ExeFS is written out, and the data is read straight f
 ## 3. Build
 
     make gen                 # the game code as C (generated/, a few minutes)
-    make -j8                 # build/eowrecomp and build/eowgame.dylib
+    make -j8                 # build/eowrecomp and build/cozygame.dylib
 
 The first build of the game code compiles ~300,000 functions and takes a while on 8 cores; later builds only
 recompile what changed. `FNPROF=1` builds the game code with the function profiler's hook (`EOWRECOMP_FNPROF`).

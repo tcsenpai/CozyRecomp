@@ -520,6 +520,26 @@ void rt_svc(Cpu *c, uint32_t imm, uint64_t pc) {
     rt_unwind_point();
 }
 
+// MapPhysicalMemory keeps pages that are already mapped (Horizon only adds the missing ones, and the SDK maps the same
+// range again as its heap grows: Cozy Grove's nn::nlibsdk heap writes its header after the first map and a second map of
+// the range starting there must not wipe it). New pages read as zero: pages never mapped before are fresh (MAP_NORESERVE),
+// pages unmapped earlier are zeroed on the next map. One bit per 4 KB page of the alias region (5 GB -> 160 KB each).
+#define PHYS_PAGES (ALIAS_SIZE >> 12)
+static uint8_t g_phys_on[PHYS_PAGES / 8], g_phys_used[PHYS_PAGES / 8];
+static void phys_map(uint64_t addr, uint64_t size, bool map) {
+    if (addr < ALIAS_BASE || addr + size > ALIAS_BASE + ALIAS_SIZE) {  // outside the alias region: no bookkeeping
+        if (map) memset((void *)addr, 0, size);
+        return;
+    }
+    for (uint64_t pg = (addr - ALIAS_BASE) >> 12, end = (addr + size - ALIAS_BASE + 0xFFF) >> 12; pg < end; pg++) {
+        uint8_t bit = 1u << (pg & 7), *on = &g_phys_on[pg >> 3], *used = &g_phys_used[pg >> 3];
+        if (map && !(*on)) {
+            if (*used) memset((void *)(ALIAS_BASE + (pg << 12)), 0, 0x1000);
+            *on |= bit; *used |= bit;
+        } else if (!map) *on &= (uint8_t)~bit;
+    }
+}
+
 static void svc_entry(Cpu *c, uint32_t imm, uint64_t pc) {
     if (prof_svc < 0) prof_svc = ENV("EOWRECOMP_PROF_SVC") != NULL;
     if (prof_svc && imm < 0x80) {
@@ -756,8 +776,11 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         case 13: v = GUEST_HI - GUEST_LO; break;
         case 14: v = STACK_BASE; break;
         case 15: v = STACK_SIZE; break;
-        case 16: case 17: v = 0; break;
-        case 18: v = 0x01008CF01BAAC000ull; break;  // program id: Echoes of Wisdom
+        // SystemResourceSizeTotal/Used: main.npdm of Cozy Grove says SystemResourceSize 0x1000000. Non-zero turns on the SDK's
+        // virtual address memory (nn::os::AllocateAddressRegion, used by Unity); 0 left its VammManager uninitialized (SIGSEGV).
+        case 16: v = 0x1000000; break;
+        case 17: v = 0; break;
+        case 18: v = 0x01003370136EA000ull; break;  // program id: Cozy Grove
         case 20: v = 0; break;
         // (Switchbrew SVC GetInfo: types newer SDKs may ask for)
         case 23: v = 1; break;            // IsApplication
@@ -772,11 +795,12 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         break;
     }
     case 0x2C:  // MapPhysicalMemory(addr, size)
-        memset((void *)x[0], 0, x[1]);
+        phys_map(x[0], x[1], true);
         region_add(x[0], x[1], 0x7, 3);
         x[0] = R_OK;
         break;
     case 0x2D:  // UnmapPhysicalMemory
+        phys_map(x[0], x[1], false);
         region_remove(x[0]);
         x[0] = R_OK;
         break;

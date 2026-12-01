@@ -2,7 +2,7 @@
 # tools/android/build_game.sh <game folder> [--apk] [--push]: the game code library for the Android app, from your own
 # game files (v1.0.0; the folder holding exefs/, or exefs/ itself). On this computer: the generator (tools/gen.py,
 # with the Android address shift) turns the ExeFS modules (runtime/modules.h) into C, the NDK compiles that into
-# libeowgame.so (build/android/gamelib/arm64-v8a/), linked against the app's own libmain.so (build the app first:
+# libcozygame.so (out/android/gamelib/arm64-v8a/), linked against the app's own libmain.so (build the app first:
 # cd android && ./gradlew assembleDebug).
 #   --apk   also build a personal APK with it inside (android/app/build/outputs/apk/debug/app-debug.apk)
 #   --push  copy it into the app on the phone connected over adb (debug builds: run-as)
@@ -38,9 +38,9 @@ PY=$ROOT/tools/venv/bin/python
 ID=$(tools/android/gamelib_id.sh)
 FLAGS=$(tools/android/gamelib_id.sh --flags)
 GENARGS=$(tools/android/gamelib_id.sh --gen-args)
-GEN=build/android/gen
-OBJ=build/android/gen-obj
-OUT=build/android/gamelib/arm64-v8a
+GEN=out/android/gen
+OBJ=out/android/gen-obj
+OUT=out/android/gamelib/arm64-v8a
 mkdir -p "$GEN" "$OBJ" "$OUT"
 
 echo "== generating C (game code id $ID)"
@@ -72,22 +72,22 @@ for o in "$OBJ"/*_*.o; do
 done
 echo "== linking"
 # DT_NEEDED libmain.so: the runtime functions the game code calls are the app's own (it is loaded first)
-"$CC" -shared -fuse-ld=lld -Wl,-z,max-page-size=16384 -Wl,-Bsymbolic -Wl,-soname,libeowgame.so \
-    -o "$OUT/libeowgame.so.tmp" "$OBJ"/*.o -L"$(dirname "$MAINLIB")" -lmain
-mv "$OUT/libeowgame.so.tmp" "$OUT/libeowgame.so"
-echo "$ID" > "$OUT/libeowgame.so.id"
-ls -la "$OUT/libeowgame.so"
+"$CC" -shared -fuse-ld=lld -Wl,-z,max-page-size=16384 -Wl,-Bsymbolic -Wl,-soname,libcozygame.so \
+    -o "$OUT/libcozygame.so.tmp" "$OBJ"/*.o -L"$(dirname "$MAINLIB")" -lmain
+mv "$OUT/libcozygame.so.tmp" "$OUT/libcozygame.so"
+echo "$ID" > "$OUT/libcozygame.so.id"
+ls -la "$OUT/libcozygame.so"
 
 if [ $APK = 1 ]; then
     echo "== personal APK"
-    (cd android && ./gradlew assembleDebug -q -PeowGameLib="$ROOT/build/android/gamelib")
+    (cd android && ./gradlew assembleDebug -q -PeowGameLib="$ROOT/out/android/gamelib")
     ls -la android/app/build/outputs/apk/debug/app-debug.apk
 fi
 if [ $PUSH = 1 ]; then
     echo "== into the app on the phone"
-    PKG=com.eowrecomp.android
-    adb push "$OUT/libeowgame.so" "$OUT/libeowgame.so.id" /data/local/tmp/
-    adb shell "run-as $PKG cp /data/local/tmp/libeowgame.so /data/local/tmp/libeowgame.so.id files/ &&
-               rm /data/local/tmp/libeowgame.so /data/local/tmp/libeowgame.so.id"
-    adb shell "run-as $PKG ls -la files/libeowgame.so files/libeowgame.so.id"
+    PKG=com.cozyrecomp.android
+    adb push "$OUT/libcozygame.so" "$OUT/libcozygame.so.id" /data/local/tmp/
+    adb shell "run-as $PKG cp /data/local/tmp/libcozygame.so /data/local/tmp/libcozygame.so.id files/ &&
+               rm /data/local/tmp/libcozygame.so /data/local/tmp/libcozygame.so.id"
+    adb shell "run-as $PKG ls -la files/libcozygame.so files/libcozygame.so.id"
 fi

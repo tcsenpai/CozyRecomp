@@ -1,14 +1,14 @@
 cmake_minimum_required(VERSION 3.22)
 # The Android app's native side: libmain.so (the runtime: kernel, services, HLE, NVN -> Vulkan, the start screen and
-# menus) and libSDL3.so, which SDLActivity loads. The game code is not in here: it is libeowgame.so, built from the
+# menus) and libSDL3.so, which SDLActivity loads. The game code is not in here: it is libcozygame.so, built from the
 # player's own game files (tools/android/build_game.sh) and loaded at startup (runtime/gamelib.c).
-# Needs tools/android/build_deps.sh first (FFmpeg, shaderc, Vulkan headers, VMA, volk into build/android/deps, SDL3
-# sources into build/android/SDL3). (After LASRecomp-Android-Plus, MIT.)
+# Needs tools/android/build_deps.sh first (FFmpeg, shaderc, Vulkan headers, VMA, volk into out/android/deps, SDL3
+# sources into out/android/SDL3). (After LASRecomp-Android-Plus, MIT.)
 project(eowrecomp C CXX)
 
 set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
-set(DEPS ${ROOT}/build/android/deps)
-if(NOT EXISTS ${DEPS}/lib/libshaderc_combined.a OR NOT EXISTS ${ROOT}/build/android/SDL3/CMakeLists.txt)
+set(DEPS ${ROOT}/out/android/deps)
+if(NOT EXISTS ${DEPS}/lib/libshaderc_combined.a OR NOT EXISTS ${ROOT}/out/android/SDL3/CMakeLists.txt)
   message(FATAL_ERROR "run tools/android/build_deps.sh first")
 endif()
 
@@ -21,7 +21,7 @@ set(SDL_STATIC OFF CACHE BOOL "" FORCE)
 set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
 set(SDL_TESTS OFF CACHE BOOL "" FORCE)
 set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
-add_subdirectory(${ROOT}/build/android/SDL3 ${CMAKE_BINARY_DIR}/SDL3)
+add_subdirectory(${ROOT}/out/android/SDL3 ${CMAKE_BINARY_DIR}/SDL3)
 
 # ---- the game code library's id (runtime/gamelib.h): the same script makes the library's
 execute_process(COMMAND ${ROOT}/tools/android/gamelib_id.sh OUTPUT_VARIABLE GAMELIB_ID OUTPUT_STRIP_TRAILING_WHITESPACE
@@ -72,7 +72,7 @@ target_link_options(main PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-Bsymbolic" "
                                  "-Wl,-z,nostart-stop-gc")  # (the HLE / service / reset tables: sections kept whole)
 # libadrenotools (tools/android/build_deps.sh): Vulkan through a custom driver (Turnip, runtime/nvn/vulkan/device.c);
 # its hooks main_hook / hook_impl are libraries of their own in the APK (build.gradle targets)
-add_subdirectory(${ROOT}/build/android/adrenotools ${CMAKE_BINARY_DIR}/adrenotools)
+add_subdirectory(${ROOT}/out/android/adrenotools ${CMAKE_BINARY_DIR}/adrenotools)
 target_link_libraries(main PRIVATE SDL3::SDL3-shared adrenotools
                       ${DEPS}/lib/libavformat.a ${DEPS}/lib/libavcodec.a ${DEPS}/lib/libswscale.a ${DEPS}/lib/libavutil.a
                       ${DEPS}/lib/libshaderc_combined.a android log m dl)

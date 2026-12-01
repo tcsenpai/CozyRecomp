@@ -232,6 +232,15 @@ void rt_fatal_trace(void) {
         for (int i = 0; i < 31; i += 4)
             fprintf(stderr, "  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx\n", i, c->x[i], i + 1,
                     c->x[i + 1], i + 2, c->x[i + 2], i + 3, c->x[i + 3]);
+        if (getenv("EOWRECOMP_DUMP_PTRS")) {  // (debug) 64 bytes behind every register that points into the guest window
+            for (int i = 0; i < 29; i++) {
+                uint64_t v = c->x[i];
+                if (v < GUEST_LO || v + 0x80 >= GUEST_HI) continue;
+                fprintf(stderr, "  [x%d] %llx:", i, (unsigned long long)v);
+                for (int k = 0; k < 64; k++) fprintf(stderr, " %02x", ((uint8_t *)(uintptr_t)v)[k]);
+                fprintf(stderr, "\n");
+            }
+        }
     }
     plat_fatal_notice();
     // our crash handler also catches SIGABRT: without this abort() re-entered it forever (a 5 GB log)

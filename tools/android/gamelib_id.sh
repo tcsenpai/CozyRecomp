@@ -9,7 +9,7 @@ cd "$(dirname "$0")/../.."
 # -O2 (the desktop builds use -O1 for build time; phones get the faster code), -fsigned-char: plain char signed as on
 # the systems the code is tested on (unsigned in the arm64 Linux / Android ABI)
 GENFLAGS="-O2 -fno-strict-aliasing -fsigned-char -Wno-return-type -Wno-unused-label -fvisibility=hidden -fPIC -Iruntime"
-GENARGS="--simd asm --shift 0x6000000000"
+GENARGS="--simd ${COZY_SIMD:-asm} --shift 0x6000000000"
 case "${1:-}" in
     --flags) echo "$GENFLAGS"; exit 0 ;;
     --gen-args) echo "$GENARGS"; exit 0 ;;

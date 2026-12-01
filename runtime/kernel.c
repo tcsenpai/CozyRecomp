@@ -514,9 +514,67 @@ static _Atomic uint64_t svc_wait_ns[32][0x80], svc_calls[32][0x80];
 static int prof_svc = -1;
 
 static void svc_entry(Cpu *c, uint32_t imm, uint64_t pc);
+// svcSetThreadActivity(pause) / svcGetThreadContext3, as used by stop-the-world collectors (Unity's Boehm GC): a paused
+// thread parks at its next svc boundary (the generated code reaches one often: waits, sleeps, mutexes), where its Cpu
+// holds the full register state. A thread already blocked inside a kernel wait counts as paused (it parks on leaving).
+static pthread_cond_t g_pause_cv = PTHREAD_COND_INITIALIZER;
+
+static void thread_pause_point(void) {
+    KThread *t = t_cur;
+    if (!t || !t->pause_req) return;
+    pthread_mutex_lock(&g_klock);
+    t->parked = 1;
+    pthread_cond_broadcast(&g_pause_cv);
+    while (t->pause_req && !g_rt_unwind) pthread_cond_wait(&g_pause_cv, &g_klock);
+    t->parked = 0;
+    pthread_mutex_unlock(&g_klock);
+}
+
+static uint32_t svc_set_thread_activity(uint32_t handle, uint32_t activity) {
+    KObject *o = handle_get(handle);
+    if (!o || o->type != KOBJ_THREAD) return R_INVALID_HANDLE;
+    KThread *t = (KThread *)o;
+    pthread_mutex_lock(&g_klock);
+    if (activity == 0) {
+        t->pause_req = 0;
+        pthread_cond_broadcast(&g_pause_cv);
+        pthread_mutex_unlock(&g_klock);
+        return R_OK;
+    }
+    t->pause_req = 1;
+    if (t == t_cur) { pthread_mutex_unlock(&g_klock); return R_OK; }
+    uint64_t t0 = plat_now_ns();
+    // wait (bounded) until it is parked or inside a svc (it parks when the svc returns: it cannot run guest code past it)
+    while (!t->parked && !t->in_svc && !t->finished && plat_now_ns() - t0 < 2000000000ull) {
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 1000000;
+        if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
+        pthread_cond_timedwait(&g_pause_cv, &g_klock, &ts);
+    }
+    pthread_mutex_unlock(&g_klock);
+    return R_OK;
+}
+
+static uint32_t svc_get_thread_context3(uint64_t out, uint32_t handle) {  // ThreadContext (0x320): r0-r28, fp, lr, sp, pc, psr, fpu
+    KObject *o = handle_get(handle);
+    if (!o || o->type != KOBJ_THREAD) return R_INVALID_HANDLE;
+    KThread *t = (KThread *)o;
+    uint64_t *w = (uint64_t *)(uintptr_t)out;
+    memset(w, 0, 0x320);
+    for (int i = 0; i < 29; i++) w[i] = t->cpu.x[i];
+    w[29] = t->cpu.x[29];
+    w[30] = t->cpu.x[30];
+    w[31] = t->cpu.sp;
+    w[32] = t->cpu.x[30];  // pc: the return address of the svc is as good as it gets (collectors read sp and the registers)
+    return R_OK;
+}
+
 void rt_svc(Cpu *c, uint32_t imm, uint64_t pc) {
     rt_unwind_point();
+    if (t_cur) { thread_pause_point(); t_cur->in_svc = 1; }
     svc_entry(c, imm, pc);
+    if (t_cur) { t_cur->in_svc = 0; thread_pause_point(); }
     rt_unwind_point();
 }
 
@@ -526,11 +584,13 @@ void rt_svc(Cpu *c, uint32_t imm, uint64_t pc) {
 // pages unmapped earlier are zeroed on the next map. One bit per 4 KB page of the alias region (5 GB -> 160 KB each).
 #define PHYS_PAGES (ALIAS_SIZE >> 12)
 static uint8_t g_phys_on[PHYS_PAGES / 8], g_phys_used[PHYS_PAGES / 8];
+static pthread_mutex_t g_phys_lock = PTHREAD_MUTEX_INITIALIZER;  // (threads map concurrently; a lost bit would re-zero live pages)
 static void phys_map(uint64_t addr, uint64_t size, bool map) {
     if (addr < ALIAS_BASE || addr + size > ALIAS_BASE + ALIAS_SIZE) {  // outside the alias region: no bookkeeping
         if (map) memset((void *)addr, 0, size);
         return;
     }
+    pthread_mutex_lock(&g_phys_lock);
     for (uint64_t pg = (addr - ALIAS_BASE) >> 12, end = (addr + size - ALIAS_BASE + 0xFFF) >> 12; pg < end; pg++) {
         uint8_t bit = 1u << (pg & 7), *on = &g_phys_on[pg >> 3], *used = &g_phys_used[pg >> 3];
         if (map && !(*on)) {
@@ -538,6 +598,7 @@ static void phys_map(uint64_t addr, uint64_t size, bool map) {
             *on |= bit; *used |= bit;
         } else if (!map) *on &= (uint8_t)~bit;
     }
+    pthread_mutex_unlock(&g_phys_lock);
 }
 
 static void svc_entry(Cpu *c, uint32_t imm, uint64_t pc) {
@@ -761,7 +822,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         uint64_t v = 0;
         uint32_t r = R_OK;
         switch (id0) {
-        case 0: v = 0xF; break;
+        case 0: v = 0x7; break;  // CoreMask: applications get cores 0-2 on Horizon (core 3 is the system's); Unity sizes its worker rings from it
         case 1: v = 0xFFFFFFFFFFFFFFFFull; break;
         case 2: v = ALIAS_BASE; break;
         case 3: v = ALIAS_SIZE; break;
@@ -804,6 +865,8 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         region_remove(x[0]);
         x[0] = R_OK;
         break;
+    case 0x32: x[0] = svc_set_thread_activity((uint32_t)x[0], (uint32_t)x[1]); break;
+    case 0x33: x[0] = svc_get_thread_context3(x[0], (uint32_t)x[1]); break;
     case 0x34: x[0] = svc_wait_for_address(x[0], (uint32_t)x[1], (int32_t)x[2], (int64_t)x[3]); break;
     case 0x35: x[0] = svc_signal_to_address(x[0], (uint32_t)x[1], (int32_t)x[2], (int32_t)x[3]); break;
     case 0x45: {  // CreateEvent -> w1 writable, w2 readable

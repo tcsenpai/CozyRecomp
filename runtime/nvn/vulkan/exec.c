@@ -751,6 +751,8 @@ static struct {
     RtState rt;
     bool rt_dirty;
     NvnProgram *program;
+    NvnProgram *stage_prog[6];  // program bound per stage (NVN separable programs: one BindProgram per stage mask)
+    NvnProgram merged;          // what `program` points at: the bound stages put together
     uint8_t blend[8][8];
     uint32_t channel_mask;
     uint8_t color_state[4], ds[8], ms[0x18], poly[4];
@@ -3927,7 +3929,21 @@ static void exec_list(uint64_t handle, int depth) {
             for (uint64_t i = 0; i < r->x[0] && depth < 8; i++) exec_list(h[i], depth + 1);
             break;
         }
-        case CMD_BIND_PROGRAM: st.program = (NvnProgram *)(uintptr_t)r->x[0]; break;
+        case CMD_BIND_PROGRAM: {  // x[0] program (NULL unbinds), x[1] NVNshaderStageBits (Unity binds a program per stage)
+            NvnProgram *np = (NvnProgram *)(uintptr_t)r->x[0];
+            uint32_t bits = (uint32_t)r->x[1] & 0x3F;
+            if (!bits) bits = 0x3F;
+            for (int b = 0; b < 6; b++)
+                if (bits >> b & 1) st.stage_prog[b] = np;  // (NVNshaderStageBits follow the stage enum: vertex, fragment, geometry, tess control, tess eval, compute)
+            memset(&st.merged, 0, sizeof st.merged);
+            for (int i = 0; i < 6; i++) {
+                NvnProgram *p = st.stage_prog[i];
+                if (p && (p->stage_mask >> i & 1)) { st.merged.stages[i] = p->stages[i]; st.merged.stage_mask |= 1u << i; }
+            }
+            st.program = st.merged.stage_mask ? &st.merged : NULL;
+            { static int nlog; if (nlog++ < 24) LOG("[nvn] BindProgram np=%p own mask %#x bits %#x -> merged mask %#x\n", (void *)np, np ? np->stage_mask : 0, bits, st.merged.stage_mask); }
+            break;
+        }
         case CMD_BIND_BLEND: { uint8_t *b = x; memcpy(st.blend[b[0] & 7], b, 8); break; }
         case CMD_BIND_CHANNEL_MASK: memcpy(&st.channel_mask, x, 4); break;
         case CMD_BIND_COLOR: memcpy(st.color_state, x, 4); break;

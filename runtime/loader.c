@@ -134,10 +134,51 @@ const char *loader_symbol_at(uint64_t addr, uint64_t *offset) {
     return best;
 }
 
+// Horizon's rtld binds every relocation through the global scope in load order (main, subsdk*, sdk), also when the module
+// defines the symbol itself: a module's own definition does NOT win over an earlier module's. Cozy Grove's main overrides
+// operator new/delete/malloc/free (Unity's memory manager) while the sdk's libc++ also defines them: binding the sdk's
+// std::string::append to its own operator delete freed Unity-allocated buffers into the SDK heap (misaligned free).
+// Name -> address of the first global definition in load order (open addressing, built on first use).
+#define GSYM_SLOTS (1u << 17)
+static struct { const char *name; uint64_t addr; } g_gsym[GSYM_SLOTS];
+static bool g_gsym_built;
+
+static uint32_t name_hash(const char *s) {
+    uint32_t h = 2166136261u;
+    while (*s) h = (h ^ (uint8_t)*s++) * 16777619u;
+    return h;
+}
+
+static uint64_t global_def(const char *name) {
+    if (!g_gsym_built) {
+        g_gsym_built = true;
+        for (int mi = 0; mi < g_nmodules; mi++) {
+            Module *m = &g_modules[mi];
+            for (uint64_t i = 1; i < m->nsyms; i++) {
+                Elf64Sym *e = sym(m, i);
+                if (!e->shndx || (e->info >> 4) == 0) continue;  // undefined / local
+                const char *n = symname(m, e);
+                uint32_t h = name_hash(n) & (GSYM_SLOTS - 1);
+                while (g_gsym[h].name && strcmp(g_gsym[h].name, n)) h = (h + 1) & (GSYM_SLOTS - 1);
+                if (!g_gsym[h].name) { g_gsym[h].name = n; g_gsym[h].addr = m->base + e->value; }
+            }
+        }
+    }
+    for (uint32_t h = name_hash(name) & (GSYM_SLOTS - 1); g_gsym[h].name; h = (h + 1) & (GSYM_SLOTS - 1))
+        if (!strcmp(g_gsym[h].name, name)) return g_gsym[h].addr;
+    return 0;
+}
+
 static uint64_t resolve(Module *m, uint32_t symidx) {
     Elf64Sym *s = sym(m, symidx);
     const char *name = symname(m, s);
-    if (s->shndx) return m->base + s->value;
+    if (s->shndx) {
+        if ((s->info >> 4) != 0) {  // global/weak definition: the first module in load order that defines it wins
+            uint64_t a = global_def(name);
+            if (a) return a;
+        }
+        return m->base + s->value;
+    }
     HostFn impl = hle_lookup_impl(name);
     if (impl) return hle_register(name, impl);  // host implementation wins over the guest SDK's
     uint64_t a = loader_find_symbol(name);

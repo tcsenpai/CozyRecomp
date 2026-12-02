@@ -628,7 +628,7 @@ static void time_badge_draw(float scale) {
     ImVec2 t = f->CalcTextSizeA(fs, FLT_MAX, 0, txt), e = f->CalcTextSizeA(fs * 0.72f, FLT_MAX, 0, extra);
     float ew = extra[0] ? e.x + padx * 0.5f : 0, w = t.x + ew + 2 * padx;
     float x, y;
-    if (footer) x = gx + gw - 24 * s - w, y = gy + gh - 132 * s;  // (bottom 948 of 1080: the clock's digits start ~955)
+    if (footer) x = gx + gw - 24 * s - w, y = gy + gh - 132 * s - h;  // (its bottom at 948 of 1080: the clock's digits start ~960)
     else x = (ds.x - w) * 0.5f, y = (touch_visible() ? 148 : 18) * s;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     dl->AddRectFilled(ImVec2(x + 1.5f * s, y + 2.5f * s), ImVec2(x + w + 1.5f * s, y + h + 2.5f * s), IM_COL32(20, 40, 45, 50), r);

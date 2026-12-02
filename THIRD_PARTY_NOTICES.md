@@ -31,12 +31,13 @@ licenses. Versions are the ones the build scripts pin; the scripts, not this rep
 | Zig (C compiler), LLVM, musl | MIT; Apache 2.0 with LLVM exceptions; MIT | on-phone builder |
 | Android NDK pieces | Apache 2.0 | |
 
-## GPL component in the APK
+## GPL component in the optional on-phone builder
 
-**Unicorn 2.1.4 (GPL-2.0)** (`libunicorn.so`) is bundled in the Android APK for the on-phone code generator, which
-uses it to resolve jump tables. Its source and license are at https://github.com/unicorn-engine/unicorn; anyone who
-received an APK containing it can ask for the corresponding source there. The license texts of the APK's bundled tools
-are generated into `assets/licenses/` by `tools/android/ondevice/make_assets.sh`.
+**Unicorn 2.1.4 (GPL-2.0)** (`libunicorn.so`) is only bundled when the APK is built with `-PonDeviceBuild=true` (the
+on-phone code generator, which uses it to resolve jump tables). The default builds, including the APK this project's
+author uses, do not contain it. If you build and distribute such an APK, you must offer Unicorn's corresponding
+source: https://github.com/unicorn-engine/unicorn (tag 2.1.4). The license texts of that APK's bundled tools are
+generated into `assets/licenses/` by `tools/android/ondevice/make_assets.sh`.
 
 ## Reference material (no code included)
 

@@ -1,0 +1,203 @@
+// Time mod "extra days" (Cozy Grove). The game has one gameplay clock, TimeController: it reads the wall clock once
+// (ResetToLocal, at Awake) and then runs "launch time + monotonic seconds". Every gameplay timer compares absolute
+// timestamps with it, and the day change (campaign day, world regeneration, narrative cycle, shops, letters) fires when
+// its game day passes the highest one the save has seen. So adding whole days to its epoch makes all of that come due,
+// while the time of day (lighting, colour grading, the HUD clock, night schedules) does not move at all.
+//
+// One day at a time, and only once the game has finished the previous day change: the game adds exactly one campaign
+// day per crossing, so two days at once would lose one. N (the extra days so far) belongs to the save: it is kept in
+// a sidecar file per save dir, and the save itself stores the virtual time, so turning the mod off keeps N (removing it
+// would put the clock behind the save: no new day and no regrowth until N real days pass).
+//
+// Patches (tools/patches.py): TimeController.Update entry -> timemod_tick; ResetToLocal adds the offset to
+// DateTime.Now; the HUD date and ScheduleController.Update subtract it again (time_real_date).
+#include "timemod.h"
+
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "../hle.h"
+#include "../settings.h"
+
+#define DAY_TICKS 864000000000ll            // one day of .NET DateTime ticks (100 ns)
+#define TICKS_MASK 0x3FFFFFFFFFFFFFFFull     // DateTime.dateData: ticks below the two Kind bits
+#define UNIX_EPOCH_TICKS 621355968000000000ll
+
+// TimeController fields (il2cpp dump of the pinned build)
+#define TC_EPOCH_TICKS 0x20  // long epochGameTicks: DateTime.Now.Ticks at launch
+#define TC_CACHED_NOW 0x40   // DateTime cachedNow (last frame's game Now)
+#define TC_HAS_STARTED 0x60  // bool hasStarted
+#define TC_PENDING_DAY 0x61  // bool hasPendingDayChange
+#define TC_ONGOING_DAY 0x68  // IEnumerator ongoingDayChange (the day-change coroutine while it runs)
+// TimeState (GameState +0x60, saved with the game)
+#define TS_LAST_GAME_TIME 0x28
+#define TS_MAX_SEEN 0x30     // DateTime maxSeenGameTime: the latest game Now this save has seen
+#define TS_CAMPAIGN_DAY 0x38 // int campaignDay
+// SingletonBehaviour<Main>_TypeInfo slot in main's data -> Il2CppClass -> static fields (+0xB8) -> s_instance;
+// Main +0xF8 GameState, GameState +0x60 TimeState (docs: the dual-screen study's object graph)
+#define MAIN_TYPEINFO_SLOT 0x4a32948
+#define TEST_REPEAT_S 120  // EOWRECOMP_TIMEMOD_TEST: the extra days after the first one
+
+static bool g_loaded;
+static int64_t g_n;         // extra days applied to this save's clock
+static double g_play_s;     // play time towards the next extra day (kept in the sidecar: short sessions add up)
+static double g_last_mono, g_last_saved_play;
+static int g_skips;         // extra days added this session
+static int g_last_campaign_day = -1;
+static uint64_t g_main_klass;
+static char g_sidecar[300];
+
+RT_ON_RESET(timemod_reset) {
+    g_loaded = false, g_n = 0, g_play_s = 0, g_last_mono = g_last_saved_play = 0, g_skips = 0;
+    g_last_campaign_day = -1, g_main_klass = 0;
+}
+
+static bool ptr_ok(uint64_t p) { return p >= GUEST_LO && p < GUEST_HI && !(p & 7); }
+
+static double mono_s(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+// "2026-12-02 14:05" from DateTime ticks (for the log)
+static const char *fmt_ticks(int64_t ticks, char *buf, size_t n) {
+    time_t t = (time_t)((ticks - UNIX_EPOCH_TICKS) / 10000000);
+    struct tm tm;
+    gmtime_r(&t, &tm);
+    strftime(buf, n, "%Y-%m-%d %H:%M", &tm);
+    return buf;
+}
+
+// Next to the settings file (the app's files dir), one per save dir: the offset belongs to that save's data.
+static void load_once(void) {
+    if (g_loaded) return;
+    g_loaded = true;
+    char key[128];
+    snprintf(key, sizeof key, "%s", fs_save_dir());
+    for (char *p = key; *p; p++)
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '-')) *p = '_';
+    snprintf(g_sidecar, sizeof g_sidecar, "timemod_%s.txt", key);
+    FILE *f = fopen(g_sidecar, "r");
+    if (f) {
+        char line[128];
+        while (fgets(line, sizeof line, f)) {
+            long long v;
+            double d;
+            if (sscanf(line, " extra_days = %lld", &v) == 1 && v >= 0) g_n = v;
+            else if (sscanf(line, " play_seconds = %lf", &d) == 1 && d >= 0) g_play_s = d;
+        }
+        fclose(f);
+    }
+    g_last_saved_play = g_play_s;
+    LOG("[timemod] %s: extra_days=%lld play_seconds=%.0f (every %d min, real date %d)\n", g_sidecar, (long long)g_n,
+        g_play_s, g_settings.time_extra_day_minutes, g_settings.time_real_date);
+}
+
+// Written whole to a temporary file and renamed, so a crash never leaves a half-written N.
+static void save_sidecar(void) {
+    char tmp[320];
+    snprintf(tmp, sizeof tmp, "%s.tmp", g_sidecar);
+    FILE *f = fopen(tmp, "w");
+    if (!f) { LOG("[timemod] cannot write %s\n", tmp); return; }
+    fprintf(f, "# CozyRecomp time mod: extra game days on this save's clock. Do not lower it: the save would be ahead of "
+               "the clock (no new days until it catches up).\nextra_days = %lld\nplay_seconds = %.0f\n",
+            (long long)g_n, g_play_s);
+    fclose(f);
+    if (rename(tmp, g_sidecar)) LOG("[timemod] cannot replace %s\n", g_sidecar);
+    g_last_saved_play = g_play_s;
+}
+
+int64_t timemod_offset_ticks(void) {
+    load_once();
+    if (g_n) LOG("[timemod] game clock starts %lld days ahead\n", (long long)g_n);
+    return g_n * DAY_TICKS;
+}
+
+int64_t timemod_date_offset_ticks(void) {
+    return g_settings.time_real_date ? g_n * DAY_TICKS : 0;
+}
+
+void timemod_on_import(void) {
+    load_once();
+    LOG("[timemod] save imported: extra_days %lld -> 0\n", (long long)g_n);
+    g_n = 0, g_play_s = 0;
+    save_sidecar();
+}
+
+// The save's TimeState, or 0 (title screen, loading, or a layout this code doesn't know: then the mod does nothing).
+static uint64_t time_state(void) {
+    if (!g_main_klass) {
+        uint64_t k = LD64(GUEST(0x7000000000ull) + MAIN_TYPEINFO_SLOT);  // (filled lazily by IL2CPP)
+        if (!ptr_ok(k)) return 0;
+        uint64_t name = LD64(k + 0x10);
+        if (!name || name < GUEST_LO || memcmp((const void *)(uintptr_t)name, "SingletonBehaviour`1", 21)) return 0;
+        g_main_klass = k;
+    }
+    uint64_t statics = LD64(g_main_klass + 0xB8);
+    if (!ptr_ok(statics)) return 0;
+    uint64_t main = LD64(statics);
+    if (!ptr_ok(main)) return 0;
+    uint64_t gs = LD64(main + 0xF8);
+    if (!ptr_ok(gs)) return 0;
+    uint64_t ts = LD64(gs + 0x60);
+    return ptr_ok(ts) ? ts : 0;
+}
+
+// The game's own Update runs UpdateNow a few instructions after this, so the new epoch is this frame's Now.
+static void add_days(uint64_t tc, int64_t days) {
+    ST64(tc + TC_EPOCH_TICKS, (int64_t)LD64(tc + TC_EPOCH_TICKS) + days * DAY_TICKS);
+    g_n += days;
+    save_sidecar();
+}
+
+// Seconds of play per extra day: the setting, or the test override (first after T s, then every 2 min); 0 = off.
+static double interval_s(void) {
+    const char *t = ENV("EOWRECOMP_TIMEMOD_TEST");
+    if (t && *t) return g_skips ? TEST_REPEAT_S : atof(t);
+    return g_settings.time_extra_day_minutes * 60.0;
+}
+
+void timemod_tick(Cpu *c) {
+    uint64_t tc = c->x[0];
+    if (!ptr_ok(tc) || !LD8(tc + TC_HAS_STARTED)) return;
+    load_once();
+    double every = interval_s();
+    if (every <= 0 && !g_n) return;  // off, and never used on this save: the clock stays the plain wall clock
+    uint64_t ts = time_state();
+    if (!ts) return;
+    char a[32], b[32];
+
+    // Launch guard: the clock must never be behind the save (sidecar lost, an older copy of the save restored...):
+    // whole days, so the time of day stays right.
+    int64_t now = (int64_t)(LD64(tc + TC_CACHED_NOW) & TICKS_MASK), max_seen = (int64_t)(LD64(ts + TS_MAX_SEEN) & TICKS_MASK);
+    if (now && max_seen > now) {
+        int64_t days = (max_seen - now + DAY_TICKS - 1) / DAY_TICKS;
+        LOG("[timemod] guard: game now %s is behind the save's max seen %s: +%lld days\n", fmt_ticks(now, a, sizeof a),
+            fmt_ticks(max_seen, b, sizeof b), (long long)days);
+        add_days(tc, days);
+    }
+    int cd = (int)LD32(ts + TS_CAMPAIGN_DAY);
+    if (cd != g_last_campaign_day) {
+        LOG("[timemod] campaignDay=%d (N=%lld, lastGameTime %s)\n", cd, (long long)g_n,
+            fmt_ticks((int64_t)(LD64(ts + TS_LAST_GAME_TIME) & TICKS_MASK), a, sizeof a));
+        g_last_campaign_day = cd;
+    }
+    if (every <= 0) return;
+
+    // Play time: only frames the game runs (a paused / backgrounded app has no Update), long gaps not counted.
+    double t = mono_s(), dt = g_last_mono ? t - g_last_mono : 0;
+    g_last_mono = t;
+    if (dt < 0 || dt > 1) dt = 0;
+    if (g_play_s < every) {  // (stops counting once due: a second day never stacks behind the first)
+        g_play_s += dt;
+        if (g_play_s - g_last_saved_play >= 60) save_sidecar();
+        return;
+    }
+    if (LD8(tc + TC_PENDING_DAY) || LD64(tc + TC_ONGOING_DAY)) return;  // the game's day change isn't done yet
+    g_play_s = 0, g_skips++;
+    add_days(tc, 1);
+    LOG("[timemod] +1 day N=%lld campaignDay=%d now %s maxSeen %s\n", (long long)g_n, cd,
+        fmt_ticks(now + DAY_TICKS, a, sizeof a), fmt_ticks(max_seen, b, sizeof b));
+}

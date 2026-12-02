@@ -1,71 +1,146 @@
 # CozyRecomp
 
-**A static recompilation of *Cozy Grove* (Nintendo Switch) for Android.** Not an emulator: the game's ARM64 code is
-translated to C ahead of time and compiled for the phone; a runtime replaces the Switch's operating system (Horizon)
-and its graphics API (NVN, drawn with Vulkan).
-
-> [!IMPORTANT]
-> **No game files are included, and none ever will be.** CozyRecomp needs your own legally obtained copy of
-> *Cozy Grove* (Switch, base version 1.0.0, title `01003370136EA000`) and the `prod.keys` of your own console.
-> Instructions on how to obtain them will **not** be provided. See [LEGAL.md](LEGAL.md).
+**Play *Cozy Grove* (Nintendo Switch) natively on an Android handheld or phone, from your own copy of the game.**
 
 ![The camp, running on an AYN Thor](docs/screenshots/world-fullscreen.jpg)
 
-## Status
+> [!IMPORTANT]
+> **This repository contains no game files, and it never will.** You need your own legally obtained copy of
+> *Cozy Grove* for Switch (base version 1.0.0) and the `prod.keys` of your own console. We don't help with getting
+> either. More in [LEGAL.md](LEGAL.md).
 
-Playable start to finish in the parts tested so far: new game, loading an existing save, camp, quests, menus, saving
-(including "Return to Main Menu"), audio, touch overlay and controller.
+## What is this?
+
+CozyRecomp is **not an emulator**. An emulator pretends to be a Switch and runs the game's code while the game plays.
+CozyRecomp does the translation ahead of time: a tool reads the game's program from *your* copy, turns it into
+ordinary C code, and compiles that for your phone. A small runtime replaces what the Switch's system and graphics chip
+would have done (files, input, sound, time, and the Vulkan drawing). The result is the game running as a normal Android
+app, with no emulation layer in the middle.
+
+It is a fan project, made for fun and learning. It started from other open-source projects (see [Credits](#credits)).
+
+## What works today
+
+Tested on one device, the **AYN Thor** (Snapdragon 8 Gen 2, Android 13). Other phones are untested.
 
 | | |
 |---|---|
-| Device tested | AYN Thor (Snapdragon 8 Gen 2, Adreno 740, Android 13), Turnip driver |
-| Performance | camp about 50 fps, fullscreen 1920x1080 |
-| Loading | about 60 s from "Continue" to the world (guest CPU bound) |
-| Controls | on-screen touch controls, controllers (Nintendo layout by printed label) |
-| Not done | other devices untested, no macOS/Linux/Windows target for this game, no dual-screen panel yet |
+| Playing | New game, loading an existing save, camp, quests, menus, saving (including "Return to Main Menu") |
+| Picture | Full 1920x1080 on the Thor, no black bars |
+| Speed | About 50 to 58 frames per second in the camp |
+| Loading | About one minute from "Continue" to the world (this is the slowest part and it is the game's own work on the CPU) |
+| Controls | On-screen touch controls, or a controller with the Nintendo button layout (A, B, X, Y by the printed label) |
+| Sound | Works. If it feels quiet, raise `volume` in the settings file (see below) |
 
-## How it works
+Known limits: only the Thor has been tested, loading is slower than on a real Switch, and the game occasionally drops
+for a few seconds to its 30 fps mode.
 
-- **Recompiler** (`tools/`, Python): reads the ExeFS modules (`main`, `subsdk0`, `sdk`), finds every function, resolves
-  jump tables, and emits C. `tools/patches.py` holds the few code patches (each one checks the original instruction
-  word first, so a different game build fails loudly).
-- **Runtime** (`runtime/`, C): a small Horizon kernel, IPC services the game uses (file system, input, audio renderer,
-  time, applet...), HLE of a few hot libc functions, and NVN on top of Vulkan (Maxwell shaders translated to GLSL at
-  run time).
-- **Android** (`android/`): the app, touch overlay, setup from your own files, Turnip through libadrenotools.
+## What you need
 
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains the pipeline (written for the project this one is based on).
+- A computer with Linux or macOS (to build the app once), Java 21, and the Android SDK with NDK 27.2.
+- An Android device with Vulkan 1.3 (Android 11 or newer), ideally a Snapdragon 8 Gen 2 or similar. Adreno GPUs run on
+  the bundled Turnip driver.
+- Your own copy of the game (`.nsp` or `.xci`, base version 1.0.0, title `01003370136EA000`) and your `prod.keys`.
 
-## Building
+There is **no download** of a ready-made APK: the game code made from your copy is derived from the game, so it can't be
+shared. Everyone builds their own. It takes a while the first time, but you only do it once.
 
-You build it yourself, from your own game files, on your computer:
+## How to get it running
 
-```
-export JAVA_HOME=<jdk 21> ANDROID_HOME=<android sdk>
-(cd android && ./gradlew assembleDebug)          # the app
-bash tools/android/build_game.sh <folder with exefs/> --apk   # generates + compiles the game code, ~10 min cold
-adb install -r android/app/build/outputs/apk/debug/app-debug.apk
-```
+1. **Get the code and the tools.** Clone this repository and set up the recompiler's Python as described in
+   [docs/BUILD-macos.md](docs/BUILD-macos.md) (macOS) or [docs/linux.md](docs/linux.md) (Linux).
+2. **Build the app** (about 15 minutes the first time, for the libraries it needs):
+   ```
+   tools/android/build_deps.sh
+   (cd android && ./gradlew assembleDebug)
+   ```
+3. **Build the game code from your copy** and pack a personal APK. Point it at the folder that holds your game's
+   `exefs/` (the files extracted from your own copy):
+   ```
+   tools/android/build_game.sh <folder with exefs/> --apk
+   ```
+   This takes several minutes. The APK ends up in `android/app/build/outputs/apk/debug/app-debug.apk`.
+4. **Install it** (`adb install -r app-debug.apk`) and **keep it to yourself**: it contains code made from the game.
+5. **Put your game on the phone.** Copy your `.nsp` and your `prod.keys` into one folder, for example `Download/Cozy`.
+6. **Open the app**, choose **Game files folder**, pick that folder, then **Set up game files**. The keys are copied
+   into the app; the game package stays where it is and is read from there.
+7. **Press Play.**
 
-Then put your `.nsp` and `prod.keys` in one folder on the device (for example `Download/Cozy`) and pick it in the app.
-The result contains code made from the game: **keep it to yourself, never share it.** Notes on the Android build:
-[docs/BUILD-android.md](docs/BUILD-android.md) (inherited from the base project, partly Zelda-era).
+More detail, and what each step does, in [docs/BUILD-android.md](docs/BUILD-android.md). That page was written for
+the project this one grew out of, so a few names and screenshots in it refer to another game; the steps are the same.
+
+## Using it
+
+- **Menu:** the button at the top centre of the screen (or Android's Back) opens the settings.
+- **Controls:** the on-screen buttons hide while a controller is in use and come back when you touch the screen.
+- **Where things live:** `Android/data/com.cozyrecomp.android/files/` on the device. Saves are in `save/`, the log in
+  `eowrecomp.log`, and the settings file is `eowrecomp.ini` in the same place.
+- **Louder sound:** set `volume = 1.5` (up to 2.0) in `eowrecomp.ini`. Higher values can distort loud sounds.
+- **Bringing a save from another emulator:** copy the save file to `files/import/cozygrove` before the first launch.
+  Always keep a backup of your save before trying anything new.
+
+## Time Flow (experimental)
+
+*Cozy Grove* is built around "come back tomorrow": resources grow back, spirits ask for new things, and the story
+moves one day at a time. **Time Flow** is an optional feature that lets days pass faster so you can play more in the
+same sitting. It is off by default.
+
+- You choose how a new day comes: **every N hours of real time** (it keeps counting while the app is closed) or **every
+  M minutes of play**. When it happens you get the game's usual "new day" scene and the camp refreshes.
+- The clock and the lighting stay on real time, and so does the calendar (holidays and seasons follow the real date).
+  Only the things that run on game days move ahead.
+- A small "Day N" badge next to the game's clock and a "Time Flow" page in the settings show what is going on. A
+  "New day now" button skips ahead once when you want.
+- **One thing to know:** the days it adds are written into your save. Turning Time Flow off keeps them, it does not
+  take them back. A save that is far ahead of the real calendar will wait for the real date to catch up if you open
+  it on a real Switch. Back up your save first.
+
+This is under test and is developed on the `timemod` branch. It is not in the main branch yet.
+
+## Questions
+
+**Is this legal?** The code in this repository is ours and is MIT-licensed. It contains nothing from the game. What
+you do with your own copy is your responsibility; see [LEGAL.md](LEGAL.md).
+
+**Why is there no APK to download?** Because the APK has to contain the game's code, and sharing that would be
+sharing the game. Building it yourself keeps everything on your side.
+
+**Will it run on my phone?** It was only tested on an AYN Thor. A recent Snapdragon with Vulkan 1.3 is the best bet.
+Other GPUs may need fixes; bug reports are welcome (without game files, please).
+
+**Can it run on a PC?** Not for this game: this project only targets Android.
+
+**Can I bring my save from Eden, Ryujinx or a real Switch?** A save from Eden worked for us. Others haven't been
+tried. Keep a backup.
+
+## Under the hood
+
+Short version of how it is put together (the longer one is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)):
+
+- **`tools/`**: the recompiler (Python). It reads the game's program, finds every function, and writes C. A few code
+  patches live in `tools/patches.py`, each one checking the original instruction first so a different game version
+  fails loudly instead of misbehaving.
+- **`runtime/`**: the part that replaces the Switch: a small kernel, the system services the game uses (files, input,
+  audio, time, the applet), a few hand-tuned replacements for hot library functions, and the graphics layer that turns
+  the Switch's GPU commands into Vulkan.
+- **`android/`**: the app, the touch controls and the setup screen.
+
+Third-party licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md)
+(the one hard rule: no files that belong to Nintendo or the game's makers, ever).
 
 ## Credits
 
 CozyRecomp is a fork of **[EoWRecomp](https://github.com/Nycolazs/EoWRecomp)**, which is built on
-**[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai and contributors (the recompiler, the Horizon
-runtime, the NVN implementation, the Maxwell shader translator and the Vulkan renderer all started there) and on
-**[LASRecomp-Android-Plus](https://github.com/Nycolazs/LASRecomp-Android-Plus)** (the Android layer). The Turnip driver
-is built by the Mesa project (prebuilt packages by K11MCH1/AdrenoToolsDrivers). Full list of third-party components and
-licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-Behaviour of the Switch OS and GPU was worked out with the help of [Switchbrew](https://switchbrew.org),
-[envytools](https://github.com/envytools/envytools) and the instruction decoders of Ryujinx (MIT) as references.
+**[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai and contributors. The recompiler, the Horizon runtime,
+the graphics layer and the Vulkan renderer all started there. The Android layer comes from
+**[LASRecomp-Android-Plus](https://github.com/Nycolazs/LASRecomp-Android-Plus)**. The Turnip graphics driver is built by
+the Mesa project (prebuilt packages by K11MCH1). The behaviour of the Switch's system and GPU was worked out with
+[Switchbrew](https://switchbrew.org), [envytools](https://github.com/envytools/envytools) and, as references, other
+open-source emulators.
 
 This project is developed with AI assistance (Anthropic's Claude, through Claude Code), directed and tested by a human.
 
 ## License
 
-CozyRecomp's own code is MIT licensed ([LICENSE](LICENSE), which keeps the upstream copyright notices). Third-party
+The code in this repository is MIT licensed ([LICENSE](LICENSE), which keeps the original authors' notices). Third-party
 components keep their own licenses. The license covers this repository's code only and grants nothing for the game.

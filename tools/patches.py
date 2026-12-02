@@ -32,7 +32,7 @@ def expect(gen, a, want, mask=0xFFFFFFFF):
 # --- Cozy Grove (CozyRecomp) ---------------------------------------------------------------------------------------
 # main+64f4f0 (a lock-wrapped name/ID registry lookup, fed from a record queue replayed on a worker thread) calls
 # f_7000662b80(object, key) with object == NULL after the queue was filled before its owner existed. Hardware does not
-# get there; the cause upstream is not found yet (docs/COZY.md, crash 5). Skip the lookup for a NULL object so loading
+# get there; the cause upstream is not found yet (private port notes, crash 5). Skip the lookup for a NULL object so loading
 # goes on. REMOVE when the real cause is fixed.
 GUEST_SHIFT = 0x6000000000  # (the Android layout; this project only builds for Android)
 _NULL_OBJ_LOOKUP = 0x700064f52c

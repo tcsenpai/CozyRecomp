@@ -8,6 +8,8 @@
 
 // TimeController.Update entry (x0 = the TimeController): the per-frame scheduler. Leaves every register alone.
 RT_API void timemod_tick(Cpu *c);
+// TimeController.CheckForGameDayChange entry (x0 = the TimeController): the launch guard. Leaves every register alone.
+RT_API void timemod_guard(Cpu *c);
 // The extra days of this save as DateTime ticks: added to DateTime.Now when the game's clock starts (ResetToLocal).
 RT_API int64_t timemod_offset_ticks(void);
 // What the HUD date and the calendar schedules subtract from the game's Now: the offset with time_real_date on, else 0.

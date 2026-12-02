@@ -93,7 +93,13 @@ def _tm_launch(gen, a):  # TimeController.ResetToLocal, right after DateTime.get
     return '{ extern int64_t timemod_offset_ticks(void); c->x[0] += (uint64_t)timemod_offset_ticks(); ST64(c->sp + 8, c->x[0]); }'
 
 
+def _tm_guard(gen, a):  # TimeController.CheckForGameDayChange entry: the clock never runs behind the save
+    expect(gen, a - GUEST_SHIFT, 0xF81C0FF7)  # str x23, [sp, #-0x40]!
+    return '{ extern void timemod_guard(Cpu *); timemod_guard(c); uint64_t ea = c->sp - 64; ST64(ea, c->x[23]); c->sp = ea; }'
+
+
 PATCHES[0x700169ee60] = _tm_tick
+PATCHES[0x700169f160] = _tm_guard
 PATCHES[0x700169ea14] = _tm_launch
 
 

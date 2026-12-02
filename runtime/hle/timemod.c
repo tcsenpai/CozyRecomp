@@ -9,7 +9,7 @@
 // a sidecar file per save dir, and the save itself stores the virtual time, so turning the mod off keeps N (removing it
 // would put the clock behind the save: no new day and no regrowth until N real days pass).
 //
-// Patches (tools/patches.py): TimeController.Update entry -> timemod_tick; ResetToLocal adds the offset to
+// Patches (tools/patches.py): TimeController.Update entry -> timemod_tick, CheckForGameDayChange entry -> timemod_guard; ResetToLocal adds the offset to
 // DateTime.Now; the HUD date and ScheduleController.Update subtract it again (time_real_date).
 #include "timemod.h"
 
@@ -26,7 +26,9 @@
 
 // TimeController fields (il2cpp dump of the pinned build)
 #define TC_EPOCH_TICKS 0x20  // long epochGameTicks: DateTime.Now.Ticks at launch
-#define TC_CACHED_NOW 0x40   // DateTime cachedNow (last frame's game Now)
+#define TC_CACHED_NOW 0x40   // DateTime cachedNow (the game's Now, set by UpdateNow)
+#define TC_CACHED_SHIFTED_NOW 0x48  // DateTime cachedShiftedNow (Now - dayStartHour)
+#define TC_CACHED_TIMESTAMP 0x50    // double cachedTimestamp (Unix seconds of Now)
 #define TC_HAS_STARTED 0x60  // bool hasStarted
 #define TC_PENDING_DAY 0x61  // bool hasPendingDayChange
 #define TC_ONGOING_DAY 0x68  // IEnumerator ongoingDayChange (the day-change coroutine while it runs)
@@ -146,8 +148,16 @@ static uint64_t time_state(void) {
 }
 
 // The game's own Update runs UpdateNow a few instructions after this, so the new epoch is this frame's Now.
+// The cached Now values move too: the guard runs after this frame's UpdateNow (in Update the next UpdateNow recomputes
+// them anyway).
 static void add_days(uint64_t tc, int64_t days) {
     ST64(tc + TC_EPOCH_TICKS, (int64_t)LD64(tc + TC_EPOCH_TICKS) + days * DAY_TICKS);
+    ST64(tc + TC_CACHED_NOW, LD64(tc + TC_CACHED_NOW) + days * DAY_TICKS);
+    ST64(tc + TC_CACHED_SHIFTED_NOW, LD64(tc + TC_CACHED_SHIFTED_NOW) + days * DAY_TICKS);
+    double ts;
+    memcpy(&ts, (const void *)(uintptr_t)(tc + TC_CACHED_TIMESTAMP), 8);
+    ts += days * 86400.0;
+    memcpy((void *)(uintptr_t)(tc + TC_CACHED_TIMESTAMP), &ts, 8);
     g_n += days;
     save_sidecar();
 }
@@ -159,6 +169,27 @@ static double interval_s(void) {
     return g_settings.time_extra_day_minutes * 60.0;
 }
 
+// CheckForGameDayChange entry (x0 = the TimeController): the clock must never be behind the save (sidecar lost, an
+// older copy of the save restored...): whole days, so the time of day stays right. Here and not in Update: the game
+// also checks for a day change when a save starts running, before its first Update, and a check with the clock behind
+// would set the save's lastGameTime back and queue a day change that brings no campaign day.
+void timemod_guard(Cpu *c) {
+    uint64_t tc = c->x[0];
+    if (!ptr_ok(tc)) return;
+    load_once();
+    if (interval_s() <= 0 && !g_n) return;  // off, and never used on this save
+    uint64_t ts = time_state();
+    if (!ts) return;
+    int64_t now = (int64_t)(LD64(tc + TC_CACHED_NOW) & TICKS_MASK), max_seen = (int64_t)(LD64(ts + TS_MAX_SEEN) & TICKS_MASK);
+    if (now && max_seen > now) {
+        char a[32], b[32];
+        int64_t days = (max_seen - now + DAY_TICKS - 1) / DAY_TICKS;
+        LOG("[timemod] guard: game now %s is behind the save's max seen %s: +%lld days\n", fmt_ticks(now, a, sizeof a),
+            fmt_ticks(max_seen, b, sizeof b), (long long)days);
+        add_days(tc, days);
+    }
+}
+
 void timemod_tick(Cpu *c) {
     uint64_t tc = c->x[0];
     if (!ptr_ok(tc) || !LD8(tc + TC_HAS_STARTED)) return;
@@ -168,16 +199,7 @@ void timemod_tick(Cpu *c) {
     uint64_t ts = time_state();
     if (!ts) return;
     char a[32], b[32];
-
-    // Launch guard: the clock must never be behind the save (sidecar lost, an older copy of the save restored...):
-    // whole days, so the time of day stays right.
     int64_t now = (int64_t)(LD64(tc + TC_CACHED_NOW) & TICKS_MASK), max_seen = (int64_t)(LD64(ts + TS_MAX_SEEN) & TICKS_MASK);
-    if (now && max_seen > now) {
-        int64_t days = (max_seen - now + DAY_TICKS - 1) / DAY_TICKS;
-        LOG("[timemod] guard: game now %s is behind the save's max seen %s: +%lld days\n", fmt_ticks(now, a, sizeof a),
-            fmt_ticks(max_seen, b, sizeof b), (long long)days);
-        add_days(tc, days);
-    }
     int cd = (int)LD32(ts + TS_CAMPAIGN_DAY);
     if (cd != g_last_campaign_day) {
         LOG("[timemod] campaignDay=%d (N=%lld, lastGameTime %s)\n", cd, (long long)g_n,

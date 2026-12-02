@@ -39,7 +39,8 @@ typedef struct {
     // Time mod (runtime/hle/timemod.c): minutes of play per extra game day, 0 = off (>= 5 otherwise); and the HUD date
     // and the game's calendar (holidays, seasons) kept on the real date while the extra days run ahead
     int time_extra_day_minutes;
-    int time_reset_hours;  // custom day of H real hours (1..23, also while closed; wins over the minutes), 0 = off
+    int time_reset_hours;  // away days: one per H hours the game was closed (1..23), added at launch; 0 = off
+    int time_merge_hours;  // away days merged to at most one per M hours (0 = off, -1 = at most one in all)
     bool time_real_date;
     bool time_badge;  // the small "Day N" badge over the game (the menu's Game tab)
     bool time_debug;  // Time Flow's numbers: extra days, real vs in-game date

@@ -111,6 +111,7 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "time_extra_day_minutes")) g_settings.time_extra_day_minutes = atoi(val);
         else if (!strcmp(key, "time_reset_hours")) g_settings.time_reset_hours = atoi(val);
+        else if (!strcmp(key, "time_merge_hours")) g_settings.time_merge_hours = !strcmp(val, "infinite") ? -1 : atoi(val);
         else if (!strcmp(key, "time_badge")) g_settings.time_badge = atoi(val) != 0;
         else if (!strcmp(key, "time_debug")) g_settings.time_debug = atoi(val) != 0;
         else if (!strcmp(key, "time_real_date")) g_settings.time_real_date = atoi(val) != 0;
@@ -127,6 +128,7 @@ void settings_load(void) {
     else if (g_settings.time_extra_day_minutes && g_settings.time_extra_day_minutes < 5)
         g_settings.time_extra_day_minutes = 5;  // (each extra day plays the whole day-change sequence: not more often)
     if (g_settings.time_reset_hours < 0 || g_settings.time_reset_hours >= 24) g_settings.time_reset_hours = 0;  // (>= 24: off)
+    if (g_settings.time_merge_hours < -1) g_settings.time_merge_hours = 0;
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
 }
 
@@ -156,6 +158,8 @@ void settings_save(void) {
                                                      ? g_settings.language : LANG_AUTO]);
     fprintf(f, "time_extra_day_minutes = %d\n", g_settings.time_extra_day_minutes);
     fprintf(f, "time_reset_hours = %d\n", g_settings.time_reset_hours);
+    if (g_settings.time_merge_hours == -1) fprintf(f, "time_merge_hours = infinite\n");
+    else fprintf(f, "time_merge_hours = %d\n", g_settings.time_merge_hours);
     fprintf(f, "time_real_date = %d\n", g_settings.time_real_date);
     fprintf(f, "time_badge = %d\n", g_settings.time_badge);
     fprintf(f, "time_debug = %d\n", g_settings.time_debug);

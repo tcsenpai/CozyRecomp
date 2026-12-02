@@ -6,8 +6,10 @@
 #import <Metal/Metal.h>
 #endif
 #include <SDL3/SDL.h>
+#include <float.h>
 #include <math.h>
 #include <pthread.h>
+#include <time.h>
 #include <atomic>
 #include <vector>
 
@@ -25,6 +27,7 @@ extern "C" bool vk_imgui_backend_init(void);  // runtime/nvn/vulkan/imgui_glue.c
 extern "C" {
 #include "../hle.h"
 #include "../settings.h"
+#include "../hle/timemod_info.h"
 #include "touch.h"
 #include "menu.h"
 void input_reset(void);
@@ -506,22 +509,125 @@ static void tab_audio(void) {
     opt_end();
 }
 
-// Time mod (runtime/hle/timemod.c): extra game days while playing. The warning is part of the description: the save's
-// own clock moves ahead and stays ahead.
+// Time Flow (the time mod, runtime/hle/timemod.c): new game days come sooner, by real hours (also while the game is
+// closed) or by play time. Its numbers come from a snapshot the game thread fills (timemod_info.h). The extra-days count
+// and the real vs in-game dates are for the Debug info toggle only; the normal view reads like part of the game.
+static void fmt_left(long long s, char *buf, size_t n) {
+    if (s >= 3600) snprintf(buf, n, "%lldh %02lldm", s / 3600, s / 60 % 60);
+    else if (s >= 60) snprintf(buf, n, "%lld min", s / 60);
+    else snprintf(buf, n, "less than a minute");
+}
+
+static void fmt_date(long long unix_s, char *buf, size_t n) {
+    time_t t = (time_t)unix_s;
+    struct tm tm;
+    gmtime_r(&t, &tm);  // (the game's clock: local time presented as UTC)
+    strftime(buf, n, "%b %d", &tm);
+}
+
 static void tab_game(void) {
+    static const char kWhat[] = "Days pass faster so the camp, spirits and quests refresh sooner. The time of day, the "
+                                "light and the clock stay real.";
+    static const char kKeep[] = "Your save moves ahead in time. Turning Time Flow off keeps the days already added.";
+    TimemodInfo ti;
+    timemod_info(&ti);
+    static int last_h = 6, last_m = 45;  // (the amount a mode comes back with)
+    int &h = g_settings.time_reset_hours, &m = g_settings.time_extra_day_minutes;
+    if (h) last_h = h;
+    if (m) last_m = m;
+    int mode = h ? 1 : m ? 2 : 0;
+    char d[400];
+
     opt_begin("##game", ImGui::GetFontSize() / 34);
-    opt_section("Time");
-    opt_int("Extra day every", &g_settings.time_extra_day_minutes, 0, 240, 5, 0, "%d min of play",
-            "Adds a whole game day after this much play (30-60 min recommended): regrowth, daily resets, new campaign "
-            "days and quests come sooner. The time of day and the lighting stay real.\n\nWarning: this moves the save "
-            "ahead in time. Turning it off later keeps the days already added.", "Off");
-    opt_int("Custom day length", &g_settings.time_reset_hours, 0, 23, 1, 0, "%d h",
-            "A new game day every this many real hours, counted also while the game is closed (time away is added when "
-            "you start). Replaces \"Extra day every\" while set.\n\nWarning: this moves the save ahead in time. Turning it "
-            "off later keeps the days already added.", "Off");
+    opt_section("Time Flow");
+    static const char *modes[] = {"Off", "Every few hours", "While playing"};
+    snprintf(d, sizeof d, "%s\n\nEvery few hours: a new day after that many real hours, counted also while the game is "
+                          "closed. While playing: a new day after that much play.\n\n%s", kWhat, kKeep);
+    if (opt_choice("Time flow", &mode, modes, 3, 0, d)) h = mode == 1 ? last_h : 0, m = mode == 2 ? last_m : 0;
+    opt_indent(1);
+    if (mode == 1)
+        opt_int("New day every", &h, 1, 23, 1, 6, "%d hours", "Real hours per game day, counted also while the game is "
+                "closed: the days for time away arrive when you start. The game's own day at midnight still comes too.");
+    else if (mode == 2)
+        opt_int("New day every", &m, 5, 240, 5, 45, "%d min of play", "Minutes of play per extra game day (30-60 "
+                "recommended): each new day plays the game's end-of-day scene.");
+    opt_indent(-1);
+
+    if (ti.in_game) {
+        opt_section("Today");
+        char v[64], left[48];
+        snprintf(v, sizeof v, "Day %d", ti.campaign_day);
+        opt_action("Camp day", v, "The camp's own day count, as the morning card shows it.");
+        if (ti.day_changing) snprintf(v, sizeof v, "on its way");
+        else if (ti.mode == TIMEMOD_OFF || ti.next_s < 0) snprintf(v, sizeof v, "at midnight");
+        else fmt_left(ti.next_s, left, sizeof left), snprintf(v, sizeof v, ti.mode == TIMEMOD_MINUTES ? "in %s of play" : "in %s", left);
+        opt_action("Next new day", v, ti.mode == TIMEMOD_MINUTES ? "Counts only while you play." :
+                                      "Counted on the real clock, also while the game is closed.");
+        // two taps (a stray touch must not skip a day): the first arms it for a few seconds
+        static double armed;
+        double now = ImGui::GetTime();
+        bool busy = ti.day_changing || ti.day_requested;
+        if (busy) armed = 0, opt_disable_next();
+        bool hot = armed > 0 && now - armed < 3;
+        if (opt_action("New day now", busy ? "wait..." : hot ? "tap again" : "",
+                       "Starts the next day right away: the day ends and a new morning begins. Tap twice.")) {
+            if (hot) timemod_request_day(), armed = 0;
+            else armed = now;
+        }
+    }
+
+    opt_section("Show");
+    opt_toggle("Day badge", &g_settings.time_badge, false, "A small \"Day N\" badge at the top of the screen.");
     opt_toggle("Real calendar date", &g_settings.time_real_date, true,
-               "The date on screen, holidays and seasons follow the real calendar, not the extra days.");
+               "The date on screen, holidays and seasons follow the real calendar, not the days Time Flow adds.");
+    opt_toggle("Debug info", &g_settings.time_debug, false,
+               "Shows the days Time Flow added and the real and in-game dates side by side.");
+    if (g_settings.time_debug && ti.in_game) {
+        char v[64], a[24], b[24];
+        snprintf(v, sizeof v, "+%lld", ti.extra_days);
+        opt_action("Days added", v, "Extra days on this save's clock (kept when Time Flow is off).");
+        fmt_date(ti.real_date, a, sizeof a), fmt_date(ti.game_date, b, sizeof b);
+        snprintf(v, sizeof v, "%s / %s", a, b);
+        opt_action("Real / in-game date", v, "Today's real date, and the date the game's clock is on.");
+    }
+
+    // a gentle line while it is on, the full sentence for a save far ahead
+    if (mode || ti.extra_days > 0) {
+        ImGui::Dummy(ImVec2(0, 6 * ImGui::GetFontSize() / 34));
+        ImGui::PushTextWrapPos(0);
+        ImGui::SetWindowFontScale(0.82f);
+        if (ti.extra_days > 30)
+            ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "This save is %lld days ahead of the real calendar: it will "
+                               "not progress normally on a real Switch or after turning Time Flow off.", ti.extra_days);
+        else
+            ImGui::TextColored(ImVec4(0.62f, 0.64f, 0.58f, 1), "%s", kKeep);
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::PopTextWrapPos();
+    }
     opt_end();
+}
+
+// The "Day N" badge over the game, in the look of the game's own HUD (the coin counter: a green cap and a cream body,
+// rounded, dark brown numbers), under the touch controls' top row when those are shown.
+static void time_badge_draw(float scale) {
+    TimemodInfo ti;
+    timemod_info(&ti);
+    if (!ti.in_game) return;
+    ImFont *f = g_menu_font ? g_menu_font : g_font;
+    float fs = 34 * scale, padx = 14 * scale, h = fs * 1.45f, r = h * 0.32f;
+    char num[48];
+    if (g_settings.time_debug && ti.extra_days) snprintf(num, sizeof num, "%d  +%lld", ti.campaign_day, ti.extra_days);
+    else snprintf(num, sizeof num, "%d", ti.campaign_day);
+    ImVec2 cap_t = f->CalcTextSizeA(fs * 0.78f, FLT_MAX, 0, "DAY"), num_t = f->CalcTextSizeA(fs, FLT_MAX, 0, num);
+    float cw = cap_t.x + 2 * padx, bw = num_t.x + 2 * padx, w = cw + bw;
+    ImVec2 io = ImGui::GetIO().DisplaySize;
+    float x = (io.x - w) * 0.5f, y = (touch_visible() ? 148 : 18) * scale;
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    dl->AddRectFilled(ImVec2(x + 2 * scale, y + 3 * scale), ImVec2(x + w + 2 * scale, y + h + 3 * scale), IM_COL32(40, 30, 20, 45), r);
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + cw, y + h), IM_COL32(133, 186, 156, 235), r, ImDrawFlags_RoundCornersLeft);
+    dl->AddRectFilled(ImVec2(x + cw, y), ImVec2(x + w, y + h), IM_COL32(250, 246, 224, 235), r, ImDrawFlags_RoundCornersRight);
+    dl->AddText(f, fs * 0.78f, ImVec2(x + padx, y + (h - cap_t.y) * 0.5f), IM_COL32(250, 247, 232, 255), "DAY");
+    dl->AddText(f, fs, ImVec2(x + cw + padx, y + (h - num_t.y) * 0.5f), IM_COL32(70, 52, 40, 255), num);
 }
 
 // Quit: back to the start screen (in game: the game reboots to it) or out to the desktop. Each asks first (progress
@@ -784,7 +890,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 #endif
     bool open = g_open.load();
     bool kbd = g_kbd.load() == 1;
-    if (!open && !kbd && !g_settings.show_fps && !touch_visible()) {
+    if (!open && !kbd && !g_settings.show_fps && !touch_visible() && !g_settings.time_badge) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         return;
     }
@@ -884,6 +990,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         osk_draw(g_font_big, scale);  // (a text field activated with the controller)
     }
 
+    if (!open && g_settings.time_badge) time_badge_draw(scale);
     if (kbd) keyboard_draw(io, scale);
     if (!open && !kbd) touch_draw();  // (phones: the on-screen controls)
     ImGui::Render();

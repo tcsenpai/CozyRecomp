@@ -41,6 +41,8 @@ typedef struct {
     int time_extra_day_minutes;
     int time_reset_hours;  // custom day of H real hours (1..23, also while closed; wins over the minutes), 0 = off
     bool time_real_date;
+    bool time_badge;  // the small "Day N" badge over the game (the menu's Game tab)
+    bool time_debug;  // Time Flow's numbers: extra days, real vs in-game date
 } Settings;
 
 extern Settings g_settings;

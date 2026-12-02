@@ -531,29 +531,32 @@ static void tab_game(void) {
     static const char kKeep[] = "Your save moves ahead in time. Turning Time Flow off keeps the days already added.";
     TimemodInfo ti;
     timemod_info(&ti);
-    static int last_h = 6, last_m = 45;  // (the amount a mode comes back with)
     int &h = g_settings.time_reset_hours, &m = g_settings.time_extra_day_minutes;
-    if (h) last_h = h;
-    if (m) last_m = m;
-    int mode = h ? 1 : m ? 2 : 0;
+    bool on = h || m;
     char d[400];
 
     opt_begin("##game", ImGui::GetFontSize() / 34);
     opt_section("Time Flow");
-    static const char *modes[] = {"Off", "Every few hours", "While playing"};
-    snprintf(d, sizeof d, "%s\n\nEvery few hours: a new day after that many real hours, counted also while the game is "
-                          "closed. While playing: a new day after that much play.\n\n%s", kWhat, kKeep);
-    if (opt_choice("Mode", &mode, modes, 3, 0, d)) h = mode == 1 ? last_h : 0, m = mode == 2 ? last_m : 0;
-    opt_indent(1);
-    if (mode == 1)
-        opt_int("New day every", &h, 1, 23, 1, 6, "%d hours", "Real hours per game day, counted also while the game is "
-                "closed: the days for time away arrive when you start. The game's own day at midnight still comes too.");
-    else if (mode == 2)
-        opt_int("New day every", &m, 5, 240, 5, 45, "%d min of play", "Minutes of play per extra game day (30-60 "
-                "recommended): each new day plays the game's end-of-day scene.");
-    opt_indent(-1);
+    snprintf(d, sizeof d, "%s\n\nA new day after this much play, added while you play (30-60 min recommended). Each one "
+                          "plays the game's end-of-day scene.\n\n%s", kWhat, kKeep);
+    opt_int("While playing", &m, 0, 240, 5, 0, "every %d min", d, "Off");
+    snprintf(d, sizeof d, "%s\n\nA new day for every this many hours the game was closed, added when you start. Real "
+                          "midnights count towards them.\n\n%s", kWhat, kKeep);
+    opt_int("While away", &h, 0, 23, 1, 0, "every %d hours", d, "Off");
+    if (h) {  // the away days, merged: a long time away gives fewer, bigger steps
+        static const char *merge_names[] = {"Off", "12 hours", "24 hours", "48 hours", "72 hours", "At most 1 day"};
+        static const int merge_hours[] = {0, 12, 24, 48, 72, -1};
+        int mi = 0;
+        for (int i = 0; i < 6; i++) if (merge_hours[i] == g_settings.time_merge_hours) mi = i;
+        opt_indent(1);
+        if (opt_choice("Merge away days", &mi, merge_names, 6, 0,
+                       "Caps the days for time away at one per this many hours (24 hours: a day away gives one new day, "
+                       "two days give two). At most 1 day: any time away gives a single new day.", false))
+            g_settings.time_merge_hours = merge_hours[mi];
+        opt_indent(-1);
+    }
     // a gentle line while it is on, the full sentence for a save far ahead
-    if (mode || ti.extra_days > 0) {
+    if (on || ti.extra_days > 0) {
         ImGui::PushTextWrapPos(0);
         ImGui::SetWindowFontScale(0.82f);
         if (ti.extra_days > 30)
@@ -574,7 +577,7 @@ static void tab_game(void) {
         else if (ti.mode == TIMEMOD_OFF || ti.next_s < 0) snprintf(v, sizeof v, "at midnight");
         else fmt_left(ti.next_s, left, sizeof left), snprintf(v, sizeof v, ti.mode == TIMEMOD_MINUTES ? "in %s of play" : "in %s", left);
         opt_action("Next new day", v, ti.mode == TIMEMOD_MINUTES ? "Counts only while you play." :
-                                      "Counted on the real clock, also while the game is closed.");
+                                      "The game's own new day comes at midnight.");
         // two taps (a stray touch must not skip a day): the first arms it for a few seconds
         static double armed;
         double now = ImGui::GetTime();
@@ -1000,7 +1003,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         osk_draw(g_font_big, scale);  // (a text field activated with the controller)
     }
 
-    if (!open && g_settings.time_badge) time_badge_draw(scale);
+    if (g_settings.time_badge) time_badge_draw(scale);  // (with the menu open too: it sits beside it)
     if (kbd) keyboard_draw(io, scale);
     if (!open && !kbd) touch_draw();  // (phones: the on-screen controls)
     ImGui::Render();

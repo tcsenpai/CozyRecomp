@@ -31,7 +31,7 @@ Cozy Grove moves on at the pace of the real calendar: one new day each real day.
 so the time of day, the light and the clock on screen stay real. Two settings, each optional and usable together:
 "While playing" gives a new day after so many minutes of play, and "While away" gives one for every so many hours
 the game was closed, added when you start it again. "Merge away days" can cap those, for example to one new day per
-24 hours away. A small "Day N" badge can sit next to the clock. Time Flow is off by default. It moves your save ahead
+24 hours away. A small "Day N" badge can sit next to the clock, with the time left until the next new day while playing. Time Flow is off by default. It moves your save ahead
 in time, and turning it off keeps the days already added, so that save will not move on normally on a Switch until
 the real calendar catches up.
 

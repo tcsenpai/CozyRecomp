@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-enum { TIMEMOD_OFF = 0, TIMEMOD_MINUTES = 1, TIMEMOD_HOURS = 2 };
+enum { TIMEMOD_OFF = 0, TIMEMOD_MINUTES = 1 };  // (days while playing; away days come at launch)
 
 typedef struct {
     bool in_game;            // a save is running: the rest is valid
@@ -15,8 +15,8 @@ typedef struct {
     long long extra_days;    // N: days the mod has added to this save's clock
     long long game_date;     // the game's Now as Unix seconds (its clock is local time presented as UTC: format with gmtime)
     long long real_date;     // the same minus the extra days
-    int mode, every;         // TIMEMOD_*: every M minutes of play / H hours
-    long long next_s;        // seconds (of play, in minutes mode) to the next new day the mod brings, -1: none
+    int mode, every;         // TIMEMOD_*: every M minutes of play
+    long long next_s;        // seconds of play to the next new day the mod brings, -1: none
     bool day_changing;       // the game's day change is pending or running
     bool day_requested;      // "New day now" asked, not done yet
 } TimemodInfo;

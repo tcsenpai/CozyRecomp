@@ -58,3 +58,22 @@ def _guest_memcpy(gen, a):
 
 
 PATCHES[_GUEST_MEMCPY] = _guest_memcpy
+
+
+# More of the sdk's libc as host calls (same idea as the memcpy above; the recompiled word/byte loops cost the loading
+# bar its time: the 22 s single-frame stall and the bar after it are guest CPU on the main thread). Each keeps the
+# routine's ABI: memset/memmove leave x0 (the destination) alone, strlen returns the length, memcmp/strcmp return an int
+# in w0 (only the sign is relied on).
+def _libc_patch(entry, word, body):
+    def p(gen, a):
+        expect(gen, a - GUEST_SHIFT, word)
+        return '{ ' + body + ' return; }'
+    PATCHES[entry] = p
+
+
+_P = '(void *)(uintptr_t)c->x[%d]'
+_libc_patch(0x700c531348, 0xB4000662, 'memset(%s, (int)c->x[1], c->x[2]);' % (_P % 0))                    # memset: cbz x2
+_libc_patch(0x700c531068, 0xF81E0FF3, 'memmove(%s, %s, c->x[2]);' % (_P % 0, _P % 1))                     # memmove: str x19, [sp, #-0x20]!
+_libc_patch(0x700c5171c0, 0xB4000162, 'c->x[0] = (uint32_t)memcmp(%s, %s, c->x[2]);' % (_P % 0, _P % 1))  # memcmp: cbz x2
+_libc_patch(0x700c5553a8, 0xAA0003E8, 'c->x[0] = strlen((const char *)(uintptr_t)c->x[0]);')              # strlen: mov x8, x0
+_libc_patch(0x700c5172c0, 0x4A000028, 'c->x[0] = (uint32_t)strcmp((const char *)(uintptr_t)c->x[0], (const char *)(uintptr_t)c->x[1]);')  # strcmp: eor w8, w1, w0

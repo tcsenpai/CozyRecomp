@@ -106,9 +106,14 @@ static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
     uint32_t size = (uint32_t)((sizeof(CmdRec) + extra + 7) & ~7u);
     for (int tries = 0; !cb->host || cb->used + size + JUMP_RESERVE > cb->hcap; tries++) {
         if (!cb->callback || tries == 2) FATAL("nvn: out of command memory (need %u)\n", size);
-        LOG("[nvn] cmdbuf %llx out of command memory: chunk %llx size %#llx used %#llx, op %u needs %u (callback %llx)\n",
-            (unsigned long long)cb->guest, (unsigned long long)cb->mem, (unsigned long long)cb->size,
-            (unsigned long long)cb->used, op, size, (unsigned long long)cb->callback);
+        // A full chunk is the normal way the game hands out the next one (thousands per session): the log
+        // showed 6000 of these in 20 minutes of play, each a file write on the render thread. Opt-in only.
+        static int log_chunks = -1;
+        if (log_chunks < 0) log_chunks = getenv("EOWRECOMP_LOG_CMDMEM") != NULL;
+        if (log_chunks)
+            LOG("[nvn] cmdbuf %llx out of command memory: chunk %llx size %#llx used %#llx, op %u needs %u (callback %llx)\n",
+                (unsigned long long)cb->guest, (unsigned long long)cb->mem, (unsigned long long)cb->size,
+                (unsigned long long)cb->used, op, size, (unsigned long long)cb->callback);
         uint64_t saved[8];
         memcpy(saved, c->x, sizeof saved);
         c->x[0] = cb->guest;

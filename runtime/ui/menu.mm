@@ -506,6 +506,20 @@ static void tab_audio(void) {
     opt_end();
 }
 
+// Time mod (runtime/hle/timemod.c): extra game days while playing. The warning is part of the description: the save's
+// own clock moves ahead and stays ahead.
+static void tab_game(void) {
+    opt_begin("##game", ImGui::GetFontSize() / 34);
+    opt_section("Time");
+    opt_int("Extra day every", &g_settings.time_extra_day_minutes, 0, 240, 5, 0, "%d min of play",
+            "Adds a whole game day after this much play (30-60 min recommended): regrowth, daily resets, new campaign "
+            "days and quests come sooner. The time of day and the lighting stay real.\n\nWarning: this moves the save "
+            "ahead in time. Turning it off later keeps the days already added.", "Off");
+    opt_toggle("Real calendar date", &g_settings.time_real_date, true,
+               "The date on screen, holidays and seasons follow the real calendar, not the extra days.");
+    opt_end();
+}
+
 // Quit: back to the start screen (in game: the game reboots to it) or out to the desktop. Each asks first (progress
 // since the last save is lost); B / Esc or Cancel backs out.
 extern "C" void rt_request_reboot(int kind);  // runtime/main.c (RT_REBOOT_TITLE = 2: the start screen)
@@ -650,8 +664,8 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     Tab tabs[11];
     int ntabs = 0;
     if (prelaunch) tabs[ntabs++] = {"Prelaunch", -1, true};
-    static const char *names[] = {"Video", "Audio", "", "", "", "", "", "", "Controls", "Quit"};
-    static const int order[] = {8, 0, 1, 9};  // Controls, Video, Audio, Quit (ids as in LAS Recomp: test hooks)
+    static const char *names[] = {"Video", "Audio", "Game", "", "", "", "", "", "Controls", "Quit"};
+    static const int order[] = {8, 0, 1, 2, 9};  // Controls, Video, Audio, Game, Quit (ids as in LAS Recomp: test hooks)
     for (int i : order)  // (Quit: in game only - the start screen has its own QUIT)
         if (i != 9 || !prelaunch) tabs[ntabs++] = {names[i], i, true};
     int cur = 0;  // g_tab / g_tab_request hold ids
@@ -730,6 +744,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 case -1: prelaunch(scale); break;
                 case 0: tab_display(); break;
                 case 1: tab_audio(); break;
+                case 2: tab_game(); break;
                 case 8: tab_about(); break;
                 case 9: tab_quit(scale, in_game); break;
                 }

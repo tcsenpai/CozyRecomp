@@ -110,6 +110,7 @@ void settings_load(void) {
                 if (!strcmp(val, g_language_codes[i])) g_settings.language = i;
         }
         else if (!strcmp(key, "time_extra_day_minutes")) g_settings.time_extra_day_minutes = atoi(val);
+        else if (!strcmp(key, "time_reset_hours")) g_settings.time_reset_hours = atoi(val);
         else if (!strcmp(key, "time_real_date")) g_settings.time_real_date = atoi(val) != 0;
         else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0, tip_key = true;
         else if (!strcmp(key, "aspect_asked")) g_settings.aspect_asked = atoi(val) != 0, aspect_key = true;
@@ -123,6 +124,7 @@ void settings_load(void) {
     if (g_settings.time_extra_day_minutes < 0) g_settings.time_extra_day_minutes = 0;
     else if (g_settings.time_extra_day_minutes && g_settings.time_extra_day_minutes < 5)
         g_settings.time_extra_day_minutes = 5;  // (each extra day plays the whole day-change sequence: not more often)
+    if (g_settings.time_reset_hours < 0 || g_settings.time_reset_hours >= 24) g_settings.time_reset_hours = 0;  // (>= 24: off)
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
 }
 
@@ -151,6 +153,7 @@ void settings_save(void) {
     fprintf(f, "language = %s\n", g_language_codes[g_settings.language > LANG_AUTO && g_settings.language < N_LANGUAGES
                                                      ? g_settings.language : LANG_AUTO]);
     fprintf(f, "time_extra_day_minutes = %d\n", g_settings.time_extra_day_minutes);
+    fprintf(f, "time_reset_hours = %d\n", g_settings.time_reset_hours);
     fprintf(f, "time_real_date = %d\n", g_settings.time_real_date);
     fprintf(f, "aspect_asked = %d\n", g_settings.aspect_asked);
     fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);

@@ -39,6 +39,7 @@ typedef struct {
     // Time mod (runtime/hle/timemod.c): minutes of play per extra game day, 0 = off (>= 5 otherwise); and the HUD date
     // and the game's calendar (holidays, seasons) kept on the real date while the extra days run ahead
     int time_extra_day_minutes;
+    int time_reset_hours;  // custom day of H real hours (1..23, also while closed; wins over the minutes), 0 = off
     bool time_real_date;
 } Settings;
 

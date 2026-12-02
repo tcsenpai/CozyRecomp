@@ -515,6 +515,10 @@ static void tab_game(void) {
             "Adds a whole game day after this much play (30-60 min recommended): regrowth, daily resets, new campaign "
             "days and quests come sooner. The time of day and the lighting stay real.\n\nWarning: this moves the save "
             "ahead in time. Turning it off later keeps the days already added.", "Off");
+    opt_int("Custom day length", &g_settings.time_reset_hours, 0, 23, 1, 0, "%d h",
+            "A new game day every this many real hours, counted also while the game is closed (time away is added when "
+            "you start). Replaces \"Extra day every\" while set.\n\nWarning: this moves the save ahead in time. Turning it "
+            "off later keeps the days already added.", "Off");
     opt_toggle("Real calendar date", &g_settings.time_real_date, true,
                "The date on screen, holidays and seasons follow the real calendar, not the extra days.");
     opt_end();

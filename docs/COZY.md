@@ -147,3 +147,18 @@ Lesson for the kit: never let the regions a guest SDK reads with GetInfo (alias,
   samples; ~13% of it in ONE function: sdk f_700c530cb0 = guest memcpy (aligning forward copy, byte-shuffle loop).
   tools/patches.py replaces its body with host memmove: camp 45.3 -> 50.8 fps, 2 Continue runs + 1 new game, 0 crashes, same picture.
   Next candidates: other libc hot spots (see rt_dispatch 7% on main: indirect calls), +c8a61c4 = __aarch64_cas4_acq_rel (atomics helper).
+
+## Follow-up (2026-12-02 afternoon): input, loading, logs
+
+- Gamepad "dead" in one test session was self-inflicted: EOWRECOMP_INPUT=<anything> turns on the scripted-input mode, which ignores
+  keyboard, mouse and controllers (runtime/hle/input.c). Do not use it to log button events. A physical A can be injected
+  without touching the Thor: `adb shell sendevent /dev/input/event9 1 304 1; sendevent ... 0 0 0` (Odin Controller).
+- Pad default by label (A=SDL south...) confirmed by the user on the Thor.
+- Loading (Continue): about 61 s = one 22.5 s single-frame stall on the main thread (the first frame after A) + about 38 s of bar at 30 fps.
+  Shaders/IO/GPU are small (<5% each). EOWRECOMP_AFFINITY=0: 63.4 s (no gain, kept the default). HLE of the sdk's memset/memmove/memcmp/strlen/strcmp
+  (tools/patches.py): 58.7 s, camp 54.4 fps.
+- Profile of the stall (simpleperf, out/prof_load, 95% on one thread): flat, no guest function above 2.6%; runtime overhead is rt_dispatch 8.3%,
+  sigsetjmp + cookie 5.3% (EH_RUN), __aarch64_cas4_acq_rel 2.6%. Realistic ceiling of fixing those: about 1 s of 22. Not worth the risk.
+- cmdbuf "out of command memory" is the normal chunk hand-over (6000 lines in 20 min): log now opt-in (EOWRECOMP_LOG_CMDMEM).
+- Pacing: 7 drops to the game's 30 fps mode in 20 min of play (runtime/nvn/vulkan/exec.c), the likely source of the rare stutters.
+- Dual-screen companion panel: study in docs/DUALSCREEN_STUDY.md, tracked as epic E2 in mycelium (on hold).

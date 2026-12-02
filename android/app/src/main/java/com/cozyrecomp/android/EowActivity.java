@@ -42,6 +42,10 @@ public class EowActivity extends SDLActivity {
         super.onCreate(state);
         String saved = getPreferences(MODE_PRIVATE).getString("tree", null);
         if (saved != null) sTree = Uri.parse(saved);
+        // Draw under the system bars (hidden anyway): without this the window was 55 px short at both ends (970 of
+        // 1080 on an AYN Thor) and the game came out as a smaller 16:9 picture with black bars
+        getWindow().setDecorFitsSystemWindows(false);
+        getWindow().getAttributes().layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         immersive();
     }
 

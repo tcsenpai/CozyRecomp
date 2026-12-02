@@ -1,3 +1,5 @@
+> Inherited from the EoWRecomp project this one is forked from: it describes *The Legend of Zelda: Echoes of Wisdom*, not Cozy Grove. The tooling is shared; game-specific details (title ID, addresses, build IDs) differ. See [README.md](README.md).
+
 # Arquitetura do EoWRecomp (herdada do LASRecomp)
 
 Base: LASRecomp commit `d23597d` (2026-10-18), estudado arquivo por arquivo. Este documento confirma/corrige a

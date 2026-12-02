@@ -58,3 +58,11 @@ android/app/.cxx/
 *.keystore
 *.apk
 *.aab
+
+# agent / task-tracker working files (local only)
+/.claude/
+/.mycelium/
+/AGENTS.md
+/CLAUDE.md
+/.herdr_sessions/
+/docs/private/

@@ -1,12 +1,12 @@
-# Contributing to EoWRecomp
+# Contributing to CozyRecomp
 
 Bug reports, testing on different hardware and code contributions are welcome. This project is developed mostly with
 AI; contributions written by hand, with AI assistance or anything in between are equally welcome - what matters is
-that a change works, is tested, and follows the rules below (the full list is in [CLAUDE.md](CLAUDE.md)).
+that a change works, is tested, and follows the rules below.
 
 ## The one hard rule: no Nintendo files
 
-Nothing owned by Nintendo may ever be committed or attached to an issue or pull request: no copies of the game in any
+Nothing owned by Nintendo or Spry Fox may ever be committed or attached to an issue or pull request: no copies of the game in any
 form, no keys, no extracted game files (`extracted/`), no generated code (`generated/`), no fonts, no game assets of
 any kind (textures, models, music, text, level files) - also not "just one file for testing". Screenshots and short
 clips in bug reports are fine.

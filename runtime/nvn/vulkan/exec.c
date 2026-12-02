@@ -189,13 +189,17 @@ static int vk_counter_mode(void) {
 // but our frames can be slow for reasons its GPU time doesn't show (command translation, a slower CPU). So each
 // presented frame's busy time is measured (present to present, minus the time the presenting thread was blocked in
 // kernel waits and sleeps: idle - the game waits for vsync through its own threads); when
-// frames don't fit 60 (12 of the last 60 over 16.2 ms), the counters report a frame of at least PACE_SLOW_NS: the game
+// frames don't fit 60 (18 of the last 60 over 16.2 ms), the counters report a frame of at least PACE_SLOW_NS: the game
 // takes its 30 fps mode, at full speed. Back to the real times after 2 s with headroom (busy under 13 ms on average,
 // at most 2 of the last 60 frames over). The game itself also tries 60 again now and then.
 // Headroom in the 30 fps mode doesn't prove 60 fits (the user's 9 Nov run, castle and dungeon: 19 switches in 18 min,
 // each back at 60 for 5-100 s at 52-57 fps with the GPU near full, then down again - a visible stutter each time): a
 // fall back within 60 s of returning doubles the headroom needed next time (up to 2 min); 60 s held at 60 resets it.
 // EOWRECOMP_PACE=0: off.
+// Trigger: 18 of 60, not 12. The 20 min Thor play log (7 drops, each with a return) shows drops at scene loads (frames of
+// 50-450 ms right after a 20 s stall: 12 slow frames in a second is easy to reach) and at 52-57 fps near-full-GPU spots;
+// a drop costs half the frame rate for minutes (doubling headroom), so it needs sustained slowness (30% of a second).
+#define PACE_TRIGGER 18
 #define PACE_SLOW_NS 20000000ull
 extern __thread uint64_t g_blocked_ns;  // kernel.c: this thread's time blocked in waits / sleeps
 static bool pace_slow;
@@ -226,7 +230,7 @@ void vk_pace_frame(void) {
     if (!on) return;  // (measured and counted all the same: EOWRECOMP_LOG_PACE, the stats)
     static uint64_t back_at;  // when 60 was last given back
     static int backoff;       // headroom needed: 120 frames << backoff
-    if (!pace_slow && nover >= 12) {
+    if (!pace_slow && nover >= PACE_TRIGGER) {
         pace_slow = true, calm = 0;
         if (back_at && now - back_at < 60000000000ull && backoff < 5) backoff++;
         LOG("[pace] frames don't fit 60 fps (%d of the last 60 over 16.2 ms busy): the game's 30 fps mode (%d frames of "

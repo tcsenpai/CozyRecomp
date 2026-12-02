@@ -36,6 +36,10 @@ typedef struct {
     int prompts;         // PROMPTS_*: button glyphs (auto = follow the controller SDL reports): runtime/nvn/texpatch.c
     bool aspect_asked;   // the start screen's one-time "authentic 16:9 or unlocked?" question was answered
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
+    // Time mod (runtime/hle/timemod.c): minutes of play per extra game day, 0 = off (>= 5 otherwise); and the HUD date
+    // and the game's calendar (holidays, seasons) kept on the real date while the extra days run ahead
+    int time_extra_day_minutes;
+    bool time_real_date;
 } Settings;
 
 extern Settings g_settings;

@@ -616,6 +616,34 @@ static Service *open_host_fs(const char *sub) {
     for (char *q = cmd + 1; *q; q++)
         if (*q == '/') { *q = 0; mkdir(cmd, 0755); *q = '/'; }
     mkdir(cmd, 0755);
+    // Import a save made elsewhere (e.g. an emulator's `cozygrove` file) dropped in <files>/import/: copied over the
+    // slot file when it is newer than the last import (the stamp is ours: a shell-pushed file can't be replaced by the app's
+    // own save, so the import goes the other way round)
+    if (!getenv("EOWRECOMP_SAVE_DIR") && !mod_dir()) {
+        struct stat is, ds;
+        char dst[1300], stamp[1300];
+        snprintf(dst, sizeof dst, "%s/cozygrove", fs->root);
+        snprintf(stamp, sizeof stamp, "%s/.imported", fs->root);
+        if (stat("import/cozygrove", &is) == 0 && is.st_size > 0) {
+            long long last = 0;
+            FILE *sf = fopen(stamp, "r");
+            if (sf) { if (fscanf(sf, "%lld", &last) != 1) last = 0; fclose(sf); }
+            if ((long long)is.st_mtime > last) {
+                FILE *in = fopen("import/cozygrove", "rb"), *out = fopen(dst, "wb");
+                if (in && out) {
+                    char buf[65536];
+                    size_t n;
+                    while ((n = fread(buf, 1, sizeof buf, in)) > 0) fwrite(buf, 1, n, out);
+                    fclose(out); out = NULL;
+                    if ((sf = fopen(stamp, "w"))) { fprintf(sf, "%lld\n", (long long)is.st_mtime); fclose(sf); }
+                    LOG("[fs] imported import/cozygrove (%lld bytes) into %s\n", (long long)is.st_size, dst);
+                } else LOG("[fs] import/cozygrove found but can't copy it to %s\n", dst);
+                if (in) fclose(in);
+                if (out) fclose(out);
+                (void)ds;
+            }
+        }
+    }
     LOG("[fs] mounted host directory %s\n", fs->root);
     return service_new("IFileSystem", filesystem, fs);
 }

@@ -79,6 +79,7 @@ static void load_nso(Module *m, const char *path, uint64_t base) {
     uint32_t mod0 = *(uint32_t *)(base + 4);
     uint64_t mod = base + mod0;
     m->dynamic = mod + *(int32_t *)(mod + 4);
+    m->eh_hdr = *(int32_t *)(mod + 0x10) != *(int32_t *)(mod + 0x14) ? mod + *(int32_t *)(mod + 0x10) : 0;
     for (uint64_t *d = (uint64_t *)m->dynamic; d[0] != DT_NULL; d += 2) {
         switch (d[0]) {
         case DT_SYMTAB: m->symtab = base + d[1]; break;
@@ -172,6 +173,10 @@ static uint64_t global_def(const char *name) {
 static uint64_t resolve(Module *m, uint32_t symidx) {
     Elf64Sym *s = sym(m, symidx);
     const char *name = symname(m, s);
+    if (s->shndx && !strncmp(name, "unw_", 4)) {  // the guest libunwind's cursor layer is replaced (runtime/hle/unwind.c)
+        HostFn impl = hle_lookup_impl(name);
+        if (impl) return hle_register(name, impl);
+    }
     if (s->shndx) {
         if ((s->info >> 4) != 0) {  // global/weak definition: the first module in load order that defines it wins
             uint64_t a = global_def(name);

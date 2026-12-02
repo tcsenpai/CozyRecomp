@@ -1,5 +1,6 @@
 // Guest CPU state and helpers used by recompiled code.
 #pragma once
+#include <setjmp.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -18,7 +19,9 @@ typedef struct __attribute__((aligned(16))) Cpu {
     uint64_t fpsr;           // 328
     uint64_t excl_hi;        // 336: upper half of an exclusive pair (LDXP)
     void *dcache;            // 344: this thread's indirect-call cache (runtime/dispatch.c), allocated on first use
-    uint8_t _pad[512 - 352];
+    void *eh_top;            // 352: innermost EhFrame (C++ exceptions, runtime/hle/unwind.c)
+    uint64_t lp_resume;      // 360: landing pad the function being re-entered must jump to (0: normal entry)
+    uint8_t _pad[512 - 368];
     __uint128_t v[32];       // 512
 } Cpu;
 
@@ -29,8 +32,26 @@ _Static_assert(offsetof(Cpu, fpcr) == 320, "fpcr");
 _Static_assert(offsetof(Cpu, fpsr) == 328, "fpsr");
 _Static_assert(offsetof(Cpu, excl_hi) == 336, "excl_hi");
 _Static_assert(offsetof(Cpu, v) == 512, "v");
+_Static_assert(offsetof(Cpu, eh_top) == 352, "eh_top");
 
 typedef void (*GuestFn)(Cpu *);
+
+// A function with C++ landing pads runs inside EH_RUN: its frame is registered so that an exception caught there can
+// longjmp back and re-enter the body at the pad (guest registers already restored by the unwinder). lo..hi: the
+// function's code range, entry_sp: the guest sp at entry (== the frame's CFA).
+typedef struct EhFrame {
+    jmp_buf buf;
+    struct EhFrame *prev;
+    uint64_t entry_sp, lo, hi;
+} EhFrame;
+#define EH_RUN(body, LO, HI) do { \
+        EhFrame jf; \
+        jf.prev = (EhFrame *)c->eh_top; jf.entry_sp = c->sp; jf.lo = (LO); jf.hi = (HI); \
+        c->eh_top = (void *)&jf; \
+        if (_setjmp(jf.buf)) c->eh_top = (void *)&jf; \
+        body(c); \
+        c->eh_top = (void *)jf.prev; \
+    } while (0)
 
 // What the game code library calls in the app. On Windows the .exe exports them (EOW_RUNTIME: compiling the app)
 // and the library imports them through tools/windows/eowrecomp.def; elsewhere the dynamic linker binds them.

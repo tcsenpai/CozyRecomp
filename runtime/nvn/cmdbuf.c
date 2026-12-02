@@ -201,8 +201,9 @@ NVN(nvnCommandBufferBindStorageBuffer) {
     memcpy(r->extra, &s.x[3], 16);
 }
 // (cmd, stage, first, count, const handle*)
-NVN(nvnCommandBufferBindTextures) { record_copy(c, CMD_BIND_TEXTURES, 4, (uint32_t)A(3) * 8); }
+NVN(nvnCommandBufferBindTextures) { { static int n_; if (n_++ < 6) LOG("[nvn] BindTextures stage %llu first %llu count %llu\n", (unsigned long long)A(1), (unsigned long long)A(2), (unsigned long long)A(3)); } record_copy(c, CMD_BIND_TEXTURES, 4, (uint32_t)A(3) * 8); }
 NVN(nvnCommandBufferBindTexture) {
+    { static int n_; if (n_++ < 6) LOG("[nvn] BindTexture stage %llu idx %llu h %llx\n", (unsigned long long)A(1), (unsigned long long)A(2), (unsigned long long)A(3)); }
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_BIND_TEXTURES, 8, &s);
     r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
@@ -215,15 +216,14 @@ NVN(nvnCommandBufferBindImage) {
     r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
     memcpy(r->extra, &s.x[3], 8);
 }
-NVN(nvnCommandBufferBindSeparateTextures) { record_copy(c, CMD_BIND_TEXTURES, 4, (uint32_t)A(3) * 8); }
-NVN(nvnCommandBufferBindSeparateTexture) {
-    Snap s = snap(c);
-    CmdRec *r = record(c, CMD_BIND_TEXTURES, 8, &s);
-    r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
-    memcpy(r->extra, &s.x[3], 8);
-}
-NVN(nvnCommandBufferBindSeparateSamplers) { (void)c; }
-NVN(nvnCommandBufferBindSeparateSampler) { (void)c; }
+// separate textures / samplers: 32-bit handles (tagged in the stage word: 0x100 textures, 0x200 samplers; table at exec.c st.stex / st.ssmp)
+#define SEP_MANY(name, tag) NVN(name) { { static int n_; if (n_++ < 6) LOG("[nvn] " #name " stage %llu first %llu count %llu\n", (unsigned long long)A(1), (unsigned long long)A(2), (unsigned long long)A(3)); } CmdRec *r = record_copy(c, CMD_BIND_TEXTURES, 4, (uint32_t)A(3) * 4); r->x[0] |= (tag); }
+#define SEP_ONE(name, tag) NVN(name) { { static int n_; if (n_++ < 6) LOG("[nvn] " #name " stage %llu idx %llu h %llx\n", (unsigned long long)A(1), (unsigned long long)A(2), (unsigned long long)A(3)); } Snap s = snap(c); CmdRec *r = record(c, CMD_BIND_TEXTURES, 4, &s); \
+    r->x[0] = s.x[1] | (tag); r->x[1] = s.x[2]; r->x[2] = 1; memcpy(r->extra, &s.x[3], 4); }
+SEP_MANY(nvnCommandBufferBindSeparateTextures, 0x100)
+SEP_ONE(nvnCommandBufferBindSeparateTexture, 0x100)
+SEP_MANY(nvnCommandBufferBindSeparateSamplers, 0x200)
+SEP_ONE(nvnCommandBufferBindSeparateSampler, 0x200)
 NVN(nvnCommandBufferBindTransformFeedbackBuffers) { (void)c; }
 NVN(nvnCommandBufferBindTransformFeedbackBuffer) { (void)c; }
 NVN(nvnCommandBufferBindCoverageModulationTable) { (void)c; }

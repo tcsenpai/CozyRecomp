@@ -432,14 +432,19 @@ static bool emit_half(Ctx *c, uint64_t w) {
     // 56 (himm), so the comparison moves to 49-52 and H_AND / BF to 53 (checked on Echoes of Wisdom's
     // 7e0683bc0f071507: HSETP2.LE.AND P0, PT, R21.F32, 1.0, 1.0, PT). The cbuf forms (7e8x / 7c8x) aren't done.
     bool himm_form = (op & 0xfe80) == 0x7e00 || (op & 0xfe80) == 0x7c00;
-    if ((op & 0xfff8) == 0x5d20 || (op & 0xfff8) == 0x5d18 || himm_form) {
-        bool setp = (op & 0xfff8) == 0x5d20 || (op & 0xfe80) == 0x7e00;
+    bool hcb_form = (op & 0xfe80) == 0x7e80 || (op & 0xfe80) == 0x7c80;  // b = c[index][offset] (an f32 for both lanes), same field map as the immediate forms
+    if ((op & 0xfff8) == 0x5d20 || (op & 0xfff8) == 0x5d18 || himm_form || hcb_form) {
+        bool setp = (op & 0xfff8) == 0x5d20 || (op & 0xfe00) == 0x7e00;
         const char *x = HS(R(a), (int)bits(w, 47, 2), bits(w, 43, 1), bits(w, 44, 1));
         const char *y;
         int cop, bop = (int)bits(w, 45, 2), flag_bit;
         if (himm_form) {
             sprintf(ib, "0x%08xu", himm(w));
             y = HS(ib, 0, false, false);
+            cop = (int)bits(w, 49, 4);
+            flag_bit = 53;
+        } else if (hcb_form) {
+            y = HS(cbuf_ref(c, (int)bits(w, 34, 5), bits(w, 20, 14) * 4, NULL, cb), 1, false, false);
             cop = (int)bits(w, 49, 4);
             flag_bit = 53;
         } else {
@@ -793,6 +798,45 @@ static void emit_texs(Ctx *c, uint64_t w, bool fetch) {
     write_tex_result(c, slot, call, mask, d0, d1, true, !bits(w, 59, 1));  // 0xd0/0xd2: .F16 results
 }
 
+// TEX.B: Unity (separate textures + samplers) builds the 32-bit handle in a register as c[2][T] | c[2][S] (MOV, then LOP.OR).
+// Found by scanning back from the TEX.B; one slot per (T, S) pair. Returns -1 (translation failed) for any other handle source.
+static uint32_t g_cur_pc;
+static int prev_writer(const Ctx *c, int from, int reg) {  // index of the last instruction before `from` writing GPR reg
+    for (int k = from - 1; k >= 0 && from - k < 1024; k--) {
+        if (k % 4 == 0) continue;
+        if ((int)bits(((const uint64_t *)c->code)[k], 0, 8) == reg) return k;
+    }
+    return -1;
+}
+static int sep_slot(Ctx *c, int hreg, int type, bool shadow, bool array) {
+    const uint64_t *code = (const uint64_t *)c->code;
+    int k = prev_writer(c, (int)(g_cur_pc / 8), hreg);
+    uint64_t lop = k >= 0 ? code[k] : 0;
+    int m = -1;
+    uint32_t smp = 0, tx = 0;
+    if (k >= 0 && (lop & 0xfff8000000000000ull) == 0x4c40000000000000ull && bits(lop, 41, 2) == 1 && bits(lop, 34, 5) == 2) {
+        smp = (uint32_t)bits(lop, 20, 14) * 4;
+        m = prev_writer(c, k, (int)bits(lop, 8, 8));
+    }
+    uint64_t mv = m >= 0 ? code[m] : 0;
+    if (m < 0 || (mv & 0xfff8000000000000ull) != 0x4c98000000000000ull || bits(mv, 34, 5) != 2) {
+        fail(c, "bindless tex handle source r%d: writer %016llx, then %016llx (pc %x)", hreg, (unsigned long long)lop, (unsigned long long)mv, g_cur_pc);
+        return -1;
+    }
+    tx = (uint32_t)bits(mv, 20, 14) * 4;
+    for (int s = 0; s < c->info->ntex; s++) {
+        ShaderTexture *t = &c->info->tex[s];
+        if (t->sep && t->handle_offset == tx && t->smp_off == smp) return s;
+    }
+    int s = c->info->ntex++;
+    if (s >= 31) { fail(c, "too many textures"); return -1; }
+    ShaderTexture *t = &c->info->tex[s];
+    memset(t, 0, sizeof *t);
+    t->handle_offset = tx; t->smp_off = (uint16_t)smp; t->sep = true;
+    t->type = (uint8_t)type; t->shadow = shadow; t->is_array = array;
+    return s;
+}
+
 // TEX (full form): coordinates from consecutive registers at gpr8, extra parameters at gpr20.
 static void emit_tex(Ctx *c, uint64_t w, bool bindless) {
     int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8), b = (int)bits(w, 20, 8);
@@ -801,13 +845,13 @@ static void emit_tex(Ctx *c, uint64_t w, bool bindless) {
     bool array = bits(w, 28, 1), dc = bits(w, 50, 1), aoffi = bindless ? bits(w, 36, 1) : bits(w, 54, 1);
     uint32_t mask = (uint32_t)bits(w, 31, 4);
     int lod_mode = bindless ? (int)bits(w, 37, 3) : (int)bits(w, 55, 3);  // 0 none, 1 lz, 2 lb, 3 ll, 6 lba, 7 lla
-    if (bindless) { fail(c, "bindless tex"); return; }
     int type = target == 0 ? (array ? TEXTYPE_1D_ARRAY : TEXTYPE_1D)
              : target == 1 ? (array ? TEXTYPE_2D_ARRAY : TEXTYPE_2D)
              : target == 2 ? TEXTYPE_3D
                            : (array ? TEXTYPE_CUBE_ARRAY : TEXTYPE_CUBE);
     int ncoord = target == 0 ? 1 : target == 1 ? 2 : 3;
-    int slot = tex_slot(c, index, type, dc, array);
+    int slot = bindless ? sep_slot(c, b, type, dc, array) : tex_slot(c, index, type, dc, array);
+    if (slot < 0) return;
     if (c->glsl) {  // same register layout as below
         char cs[3][40], lay[96], lodv[48], offv[96], drv[48], gcall[4096];
         const char *co[3], *layp = NULL, *lodp = NULL, *offp = NULL, *drp = NULL;
@@ -921,6 +965,7 @@ static void gmem_atomic(Ctx *c, uint64_t w, int a, int vr, int dst, int size, in
 // ------------------------------------------------------------------ instruction translation
 static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     char t[2048], u[2048];
+    g_cur_pc = pc;
     int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8);
     int pr = (int)bits(w, 16, 3);
     bool prn = bits(w, 19, 1);
@@ -1822,7 +1867,15 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         else sprintf(t, "%s(%s, %s)", f2, inner, R((int)bits(w, 39, 8)));
         set_reg(c, d, t);
     } else {
-        fail(c, "unknown instruction %016llx at %#x", (unsigned long long)w, pc);
+        { const uint64_t *cw = (const uint64_t *)c->code; int q = (int)(pc / 8);
+          // right behind an unconditional BRA / EXIT: padding the compiler left, never executed (Unity's fragment shaders end
+          // with a word like 7e86838400470317 there)
+          uint64_t pv = q >= 1 ? cw[q - 1] : 0;
+          bool uncond = bits(pv, 16, 3) == 7 && !bits(pv, 19, 1);
+          if (uncond && ((pv & 0xfff0000000000000ull) == 0xe240000000000000ull || (pv & 0xfff0000000000000ull) == 0xe300000000000000ull)) goto skip_unknown;
+          fail(c, "unknown instruction %016llx at %#x [-2 %016llx -1 %016llx +1 %016llx +2 %016llx]", (unsigned long long)w, pc,
+               (unsigned long long)(q >= 2 ? cw[q - 2] : 0), (unsigned long long)(q >= 1 ? cw[q - 1] : 0), (unsigned long long)cw[q + 1], (unsigned long long)cw[q + 2]);
+          skip_unknown:; }
     }
     (void)op13;
     if (guarded) sp(&c->body, "  }\n");

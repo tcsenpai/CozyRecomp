@@ -9,7 +9,18 @@
 static const uint8_t clock_uuid[16] = {0x4c, 0x41, 0x52, 0x65, 0x63, 0x6f, 0x6d, 0x70, 1, 2, 3, 4, 5, 6, 7, 8};
 
 static int64_t steady_seconds(void) { return (int64_t)(rt_ticks() / 19200000ull); }
-static int64_t unix_now(void) { return (int64_t)time(NULL); }
+// The guest's zone is "UTC" (GetDeviceLocationName; there is no tzdata to load a real rule from), so what it reads as
+// UTC is the host's LOCAL time: Cozy Grove's HUD clock and day cycle are RTC-driven and ran an hour behind the device.
+static int64_t unix_now(void) {
+    time_t t = time(NULL);
+    struct tm tm;
+    localtime_r(&t, &tm);
+#ifdef _WIN32
+    return (int64_t)t;
+#else
+    return (int64_t)t + tm.tm_gmtoff;
+#endif
+}
 
 static void write_system_context(uint8_t *p) {  // SystemClockContext (0x20)
     int64_t steady = steady_seconds();

@@ -763,6 +763,7 @@ static struct {
     int nstream;
     Range vbuf[16], ubuf[6][18], sbuf[6][16];
     uint64_t tex[6][32], img[6][8];
+    uint32_t stex[6][128], ssmp[6][32];  // separate texture / sampler handles (c[2] 0x168 + 8 i / 0x568 + 8 j)
     NvnDescPool *tpool, *spool;
     float viewport[16][4];
     int32_t scissor[16][4];
@@ -1049,6 +1050,14 @@ static void begin_pass(void) {
         if (ew < minw) minw = ew;
         if (eh < minh) minh = eh;
         pass_samples = b->samples;
+    }
+    {   // EOWRECOMP_LOG_RT=<w>x<h>: passes that render into a target of that size (and how it was loaded)
+        static int lw = -1, lh;
+        if (lw < 0) { const char *e = getenv("EOWRECOMP_LOG_RT"); lw = 0; lh = 0; if (e) sscanf(e, "%dx%d", &lw, &lh); }
+        NvnTexture *t0 = st.rt.ncolor ? st.rt.color[0] : NULL;
+        static int n;
+        if (lw && t0 && (int)t0->width == lw && (int)t0->height == lh && n++ < 40)
+            LOG("[vk] pass into %dx%d fmt %#x load %s (%d color)\n", lw, lh, t0->format, ca[0].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "CLEAR" : "LOAD", st.rt.ncolor);
     }
     pass_depth = pass_stencil = VK_FORMAT_UNDEFINED;
     bool has_d = false, has_s = false;
@@ -1714,13 +1723,30 @@ static void snapshots_invalidate(NvnTexture *t) {
     for (int i = 0; i < 8; i++) if ((!t || snap_tex[i] == t) && snap_ok[i]) { snap_ok[i] = false; snap_why[i] = snap_reason; }
 }
 
+// the texture handle a shader texture reads: the driver table's 64-bit handle, or for a separate texture/sampler pair (TEX.B)
+// the texture id OR the sampler id
+static uint64_t shader_tex_handle(int stage, const ShaderTexture *t) {
+    if (t->sep) {
+        // (binding 0 sits at 0x168 / 0x568: seen in Unity's TEX.B.) The two c[2] loads whose OR makes the handle come in either order:
+        // the colour-grading LUT builder reads a sampler first for six of its eight curve textures (they were unbound: black LUT)
+        int to = (int)t->handle_offset, so = (int)t->smp_off;
+        if (to >= 0x568 && so < 0x568) { int x = to; to = so; so = x; }
+        int ti = (to - 0x168) / 8, si = (so - 0x568) / 8;
+        if (ti < 0 || ti >= 128 || si < 0 || si >= 32) return 0;
+        uint64_t hh = (uint64_t)st.stex[stage][ti] | st.ssmp[stage][si];
+        static int nlog; if (nlog < 30) { nlog++; LOG("[vk] sep tex stage %d slot %d/%d: tex %x smp %x -> %llx (tpool %p count %d)\n", stage, ti, si, st.stex[stage][ti], st.ssmp[stage][si], (unsigned long long)hh, (void *)st.tpool, st.tpool ? (int)st.tpool->count : -1); }
+        return hh;
+    }
+    int slot = ((int)t->handle_offset - 0x20) / 8;
+    return (slot >= 0 && slot < 32) ? st.tex[stage][slot] : 0;
+}
+
 typedef struct { NvnTexture *key; TexBackend copy; } Snap;
 static Snap snaps[16];
 static int nsnaps;
 
 static NvnTexture *shader_texture_object(int stage, ShaderTexture *st_) {
-    int slot = ((int)st_->handle_offset - 0x20) / 8;
-    uint64_t h = (slot >= 0 && slot < 32) ? st.tex[stage][slot] : 0;
+    uint64_t h = shader_tex_handle(stage, st_);
     uint32_t tic = h & 0xFFFFF;
     if (!h || !st.tpool || tic >= (uint32_t)st.tpool->count) return NULL;
     return ((NvnTexEntry *)st.tpool->entries)[tic].tex;
@@ -1736,8 +1762,7 @@ static uint16_t stencil_slots(int stage, const ShaderInfo *si) {
     for (int i = 0; i < si->ntex && i < 16; i++) {
         const ShaderTexture *t_ = &si->tex[i];
         if (t_->is_image || t_->shadow || t_->bindless) continue;
-        int slot = ((int)t_->handle_offset - 0x20) / 8;
-        uint64_t h = (slot >= 0 && slot < 32) ? st.tex[stage][slot] : 0;
+        uint64_t h = shader_tex_handle(stage, t_);
         uint32_t tic = h & 0xFFFFF;
         if (!h || !st.tpool || tic >= (uint32_t)st.tpool->count) continue;
         const NvnTexEntry *e = &((NvnTexEntry *)st.tpool->entries)[tic];
@@ -2685,8 +2710,7 @@ void vk_exec_reset(void) {
 
 static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo *out, float sc[2], uint32_t wh[2]) {
     ShaderTexture *st_ = &si->tex[i];
-    int slot = ((int)st_->handle_offset - 0x20) / 8;  // 64-bit handles from offset 0x20
-    uint64_t h = (slot >= 0 && slot < 32) ? st.tex[stage][slot] : 0;
+    uint64_t h = shader_tex_handle(stage, st_);
     VkImageView view = VK_NULL_HANDLE;
     VkSampler smp = VK_NULL_HANDLE;
     uint32_t tic = h & 0xFFFFF, tsc = (uint32_t)(h >> 20) & 0xFFF;
@@ -2723,6 +2747,15 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
         }
     }
     if (h && st.spool && tsc < (uint32_t)st.spool->count) smp = vk_sampler(&((NvnSamplerDesc *)st.spool->entries)[tsc]);
+    static long tex_from = -1;  // EOWRECOMP_LOG_TEX=<frame>: the texture of every shader slot in that frame (a missing one falls back to the dummy view)
+    if (tex_from < 0) { const char *e = getenv("EOWRECOMP_LOG_TEX"); tex_from = e ? atol(e) : 0; }
+    extern uint64_t vk_frame_counter(void);
+    if (tex_from && vk_frame_counter() >= (uint64_t)tex_from && stage == 1 && si->ntex == 3) {
+        static int nlog;
+        NvnTexture *lt = (h && st.tpool && tic < (uint32_t)st.tpool->count) ? ((NvnTexEntry *)st.tpool->entries)[tic].tex : NULL;
+        if (nlog++ < 60) LOG("[vk] tex n%d stage %d slot %d: off %u/%u sep %d h %llx tic %u tex %p %ux%u fmt %#x view %p smp %p dummy %d\n", si->ntex, stage, i, st_->handle_offset,
+            st_->smp_off, st_->sep, (unsigned long long)h, tic, (void *)lt, lt ? lt->width : 0, lt ? lt->height : 0, lt ? lt->format : 0, (void *)view, (void *)smp, !view);
+    }
     if (!view) view = vk_dummy_view(st_->type);
     if (!smp) smp = vk_default_sampler(true);
     *out = (VkDescriptorImageInfo){smp, view, VK_IMAGE_LAYOUT_GENERAL};
@@ -3025,6 +3058,35 @@ static void draw_(CmdRec *r, bool indexed) {
     }
     begin_pass();
     VkCommandBuffer cb = vk_cmd();
+    if (getenv("EOWRECOMP_LOG_RT") && pass_w == 1024 && pass_h == 32) {  // (the colour-grading LUT target: who draws it, with which mask)
+        static int n;
+        if (n == 2) {  // the shader's control section: where the compiler constants (bank 1) really are
+            const NvnShaderStage *fs = &st.program->stages[1];
+            LOG("[vk] LUT fs control %p const_offset %x const_size %x code_addr %llx\n", (const void *)fs->control, fs->const_offset, fs->const_size, (unsigned long long)fs->code_addr);
+            const uint32_t *w = (const uint32_t *)fs->control;
+            for (int k = 0; w && k < 0x800 / 4; k += 8) {
+                bool nz = false;
+                for (int j = 0; j < 8; j++) nz |= w[k + j] != 0;
+                if (nz) LOG("[vk]   ctl+%03x: %08x %08x %08x %08x %08x %08x %08x %08x\n", k * 4, w[k], w[k+1], w[k+2], w[k+3], w[k+4], w[k+5], w[k+6], w[k+7]);
+            }
+        }
+        if (n == 2) {
+            const NvnShaderStage *fs = &st.program->stages[1];
+            const float *k = (const float *)(uintptr_t)(fs->code_addr + fs->const_offset);
+            LOG("[vk] LUT bank1 (code+%x, %u bytes):", fs->const_offset, fs->const_size);
+            for (unsigned j = 0; j < 0x180 / 4; j++) LOG(" %.7g", k[j]);
+            LOG("\n");
+        }
+        if (n == 2 || n == 400) for (int cb = 0; cb < 6; cb++) {  // the grading parameters (two draws: they change with the volume / time of day)
+            const float *u = (const float *)(uintptr_t)st.ubuf[1][cb].addr;
+            if (!u) continue;
+            LOG("[vk] LUT ubuf[1][%d] %llx size %u:", cb, (unsigned long long)st.ubuf[1][cb].addr, (unsigned)st.ubuf[1][cb].size);
+            for (int k = 0; k < 96 && k * 4 < (int)st.ubuf[1][cb].size; k++) LOG(" %.7g", u[k]);
+            LOG("\n");
+        }
+        if (n++ < 30) LOG("[vk] LUT draw: vs %llx fs %llx channel_mask %x nverts %llu\n", (unsigned long long)st.program->stages[0].code_addr,
+                          (unsigned long long)st.program->stages[1].code_addr, (unsigned)st.channel_mask, (unsigned long long)r->x[2]);
+    }
 
     uint32_t mode = (uint32_t)r->x[0];
     VkPrimitiveTopology topo;
@@ -3970,6 +4032,16 @@ static void exec_list(uint64_t handle, int depth) {
                 memcpy(&st.sbuf[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 16, 16);
             break;
         case CMD_BIND_TEXTURES:
+            if (r->x[0] & 0x300) {  // separate textures (0x100) / samplers (0x200): 32-bit handles
+                uint64_t stg = r->x[0] & 0xff;
+                for (uint64_t i = 0; i < r->x[2] && stg < 6; i++) {
+                    uint32_t v;
+                    memcpy(&v, (uint8_t *)x + i * 4, 4);
+                    if (r->x[0] & 0x100) { if (r->x[1] + i < 128) st.stex[stg][r->x[1] + i] = v; }
+                    else if (r->x[1] + i < 32) st.ssmp[stg][r->x[1] + i] = v;
+                }
+                break;
+            }
             for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 32 && r->x[0] < 6; i++)
                 memcpy(&st.tex[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 8, 8);
             break;

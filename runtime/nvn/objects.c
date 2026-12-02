@@ -27,7 +27,13 @@ static uint32_t device_integer(uint32_t which) {
         [43] = 0x40000, [44] = 15, [45] = 2048,
         [46] = 1, [47] = 5, [48] = 1, [49] = 15,
         [50] = 256, [51] = 1, [52] = 0, [53] = 0, [54] = 0, [55] = 256, [56] = 1, [57] = 0x1000,
-        [58] = 1, [59] = 1, [60] = 1, [61] = 1, [62] = 1, [63] = 1, [64] = 1,
+        [58] = 4096, [59] = 1, [60] = 4, [61] = 16384, [62] = 0x8000000, [63] = 2048, [64] = 16384,  // pool page size, ..., max texture sizes
+        // Tegra X1 values (NVN 53), asked for by Unity's graphics caps: separate texture/sampler bindings decide which shader
+        // variants it believes the GPU can run (0 = none: every draw falls back to the error shader)
+        [65] = 16384, [66] = 1, [67] = 1, [68] = 1, [69] = 1, [70] = 5, [71] = 1, [72] = 1, [73] = 1, [74] = 1, [75] = 1,
+        [76] = 1, [77] = 16, [78] = 1024, [79] = 32, [80] = 4096, [81] = 0x10000, [82] = 0x40000, [83] = 4096, [84] = 0x4000,
+        [85] = 0x40000, [86] = 0x10000, [87] = 1, [88] = 4, [89] = 2, [90] = 0, [91] = 4096, [92] = 0x4000, [93] = 4096,
+        [94] = 128, [95] = 16, [96] = 0, [97] = 1,
     };
     return which < sizeof v / sizeof *v ? v[which] : 0;
 }
@@ -199,11 +205,16 @@ NVN(nvnMemoryPoolInitialize) {
     p->size = G(uint64_t, A(1), 0x18);
     p->flags = G(uint32_t, A(1), 8);
     SET_HOST(A(0), p);
+    if (getenv("EOWRECOMP_POOL_TRACE")) LOG("[nvn] PoolInit %llx storage %llx size %llx flags %x lr %llx\n", (unsigned long long)A(0), (unsigned long long)p->storage, (unsigned long long)p->size, p->flags, (unsigned long long)c->x[30]);
     RET(1);
 }
-NVN(nvnMemoryPoolFinalize) { free(HOST(NvnPool, A(0))); SET_HOST(A(0), 0); }
+NVN(nvnMemoryPoolFinalize) { if (getenv("EOWRECOMP_POOL_TRACE")) LOG("[nvn] PoolFinalize %llx lr %llx\n", (unsigned long long)A(0), (unsigned long long)c->x[30]); free(HOST(NvnPool, A(0))); SET_HOST(A(0), 0); }
 NVN(nvnMemoryPoolSetDebugLabel) { (void)c; }
-NVN(nvnMemoryPoolMap) { RET(HOST(NvnPool, A(0))->storage); }
+NVN(nvnMemoryPoolMap) {
+    NvnPool *p = A(0) ? HOST(NvnPool, A(0)) : NULL;
+    if (!p) { LOG("[nvn] MemoryPoolMap on a finalized / uninitialized pool %llx (lr %llx)\n", (unsigned long long)A(0), (unsigned long long)c->x[30]); RET(0); }
+    RET(p->storage);
+}
 NVN(nvnMemoryPoolGetBufferAddress) { RET(HOST(NvnPool, A(0))->storage); }  // GPU address == CPU address
 NVN(nvnMemoryPoolGetSize) { RET(HOST(NvnPool, A(0))->size); }
 NVN(nvnMemoryPoolGetFlags) { RET(HOST(NvnPool, A(0))->flags); }
@@ -368,8 +379,10 @@ static NvnTexture *texture_from_builder(uint64_t b) {
     t->stride = G(uint64_t, b, 0x30);
     uint64_t pool = G(uint64_t, b, 0x38);
     t->pool = pool ? HOST(NvnPool, pool) : NULL;
+    t->pool_guest = pool;
     t->pool_offset = G(uint64_t, b, 0x40);
     t->addr = t->pool ? t->pool->storage + t->pool_offset : 0;
+    if (t->pool) t->pool_lo = t->pool->storage, t->pool_hi = t->pool->storage + t->pool->size;
     builder_layout(b, &t->layout);
     t->debug_id = next_debug_id++;
     return t;
@@ -405,7 +418,7 @@ NVN(nvnTextureGetSwizzle) { for (int i = 0; i < 4; i++) *(uint32_t *)AP(1 + i) =
 NVN(nvnTextureGetDepthStencilMode) { RET(TEX->ds_mode); }
 NVN(nvnTextureGetStride) { RET(TEX->stride); }
 NVN(nvnTextureGetTextureAddress) { RET(TEX->addr); }
-NVN(nvnTextureGetMemoryPool) { RET(0); }
+NVN(nvnTextureGetMemoryPool) { RET(TEX->pool_guest); }  // (Unity maps it: pool->Map() + offset = the texel storage)
 NVN(nvnTextureGetMemoryOffset) { RET(TEX->pool_offset); }
 NVN(nvnTextureGetStorageSize) { RET(tegra_total_size(&TEX->layout)); }
 NVN(nvnTextureGetDebugID) { RET(TEX->debug_id); }
@@ -443,14 +456,45 @@ NVN(nvnTextureWriteTexels) {
     // (texture, view, region, data) -- linear data into block-linear storage
     NvnTexture *t = HOST(NvnTexture, A(0));
     const int32_t *r = AP(2);  // xoffset, yoffset, zoffset, width, height, depth
-    LevelLayout l = tegra_level(&t->layout, 0);
-    if (r && r[0] == 0 && r[1] == 0 && (uint32_t)r[3] == t->width && (uint32_t)r[4] == t->height) {
-        tegra_swizzle(AP(3), (uint8_t *)(uintptr_t)t->addr + l.offset, l.wb, l.hb, r[5] > 0 ? (uint32_t)r[5] : 1,
-                      t->layout.fmt->bpb, l.block_height_log2, l.block_depth_log2);
-        backend_pool_written(t->addr, tegra_total_size(&t->layout));
-    } else {
-        LOG("[nvn] partial WriteTexels not implemented\n");
+    const uint8_t *view = AP(1);
+    uint32_t level = view && (*(uint32_t *)view & 1) ? *(uint16_t *)(view + 4) : 0;  // (view: base level / layer)
+    uint32_t vlayer = view && (*(uint32_t *)view & 2) ? *(uint16_t *)(view + 8) : 0;
+    LevelLayout l = tegra_level(&t->layout, level);
+    { static int nlog; if (nlog++ < 16) LOG("[nvn] WriteTexels tex %ux%u fmt %s lvl %u layer %u region %d,%d,%d %dx%dx%d\n", t->width, t->height,
+                                            t->layout.fmt->name, level, vlayer, r ? r[0] : -1, r ? r[1] : -1, r ? r[2] : -1, r ? r[3] : -1, r ? r[4] : -1, r ? r[5] : -1); }
+    uint64_t base = t->addr + vlayer * tegra_layer_size(&t->layout) + l.offset;
+    { static int nlog2; if (nlog2++ < 24) LOG("[nvn] WriteTexels   layers %u layer_size %llu total %llu bpb %u target %u pool_off %llx addr %llx\n", t->layout.layers,
+        (unsigned long long)tegra_layer_size(&t->layout), (unsigned long long)tegra_total_size(&t->layout), t->layout.fmt ? t->layout.fmt->bpb : 0, t->target,
+        (unsigned long long)t->pool_offset, (unsigned long long)t->addr); }
+    if (vlayer >= (t->layout.layers ? t->layout.layers : 1) || (r && (t->layout.layers > 1 ? (uint32_t)r[2] >= t->layout.layers : 0))) {
+        LOG("[nvn] WriteTexels layer %u outside the texture (%u layers): skipped\n", vlayer, t->layout.layers);
+        return;
     }
+    if (t->pool_hi && (t->addr < t->pool_lo || t->addr + tegra_total_size(&t->layout) > t->pool_hi)) {  // would write outside its pool: into the game's own memory
+        static int nbad;
+        if (nbad++ < 20) LOG("[nvn] WriteTexels OUTSIDE the pool: tex %ux%u fmt %s addr %llx size %llu pool %llx-%llx\n", t->width, t->height, t->layout.fmt ? t->layout.fmt->name : "?",
+            (unsigned long long)t->addr, (unsigned long long)tegra_total_size(&t->layout), (unsigned long long)t->pool_lo, (unsigned long long)t->pool_hi);
+        return;
+    }
+    if (r && r[0] == 0 && r[1] == 0 && (uint32_t)r[3] == l.w && (uint32_t)r[4] == l.h && !(t->layout.layers > 1 && r[2])) {
+        tegra_swizzle(AP(3), (uint8_t *)(uintptr_t)base, l.wb, l.hb, r[5] > 0 ? (uint32_t)r[5] : 1, t->layout.fmt->bpb,
+                      l.block_height_log2, l.block_depth_log2);
+    } else if (r && !getenv("EOWRECOMP_NO_PARTIAL_WT")) {  // a part of the level: region in texels -> blocks
+        const FormatInfo *f = t->layout.fmt;
+        uint32_t bw = f->bw ? f->bw : 1, bh = f->bh ? f->bh : 1;
+        uint32_t rd = r[5] > 0 ? (uint32_t)r[5] : 1;
+        uint64_t layer_base = base;
+        uint32_t rz = (uint32_t)r[2];
+        if (t->layout.layers > 1) { layer_base += (uint64_t)rz * tegra_layer_size(&t->layout); rz = 0; }  // array/cube: z = layer
+        uint32_t rx = (uint32_t)r[0] / bw, ry = (uint32_t)r[1] / bh, rwb = ((uint32_t)r[3] + bw - 1) / bw, rhb = ((uint32_t)r[4] + bh - 1) / bh;
+        if (rx + rwb > l.wb || ry + rhb > l.hb || (t->layout.layers <= 1 && rz + rd > (l.d ? l.d : 1))) {  // (never write outside the level)
+            LOG("[nvn] WriteTexels region out of the level: tex %ux%u lvl %u blocks %ux%u, region %d,%d,%d %dx%dx%d\n", t->width, t->height,
+                level, l.wb, l.hb, r[0], r[1], r[2], r[3], r[4], r[5]);
+        } else
+            tegra_swizzle_region(AP(3), (uint8_t *)(uintptr_t)layer_base, l.wb, l.hb, f->bpb, l.block_height_log2, l.block_depth_log2, rx, ry,
+                                 rz, rwb, rhb, rd);
+    }
+    backend_pool_written(t->addr, tegra_total_size(&t->layout));
 }
 NVN(nvnTextureWriteTexelsStrided) { LOG("[nvn] WriteTexelsStrided not implemented\n"); (void)c; }
 NVN(nvnTextureReadTexels) { LOG("[nvn] ReadTexels not implemented\n"); (void)c; }
@@ -630,6 +674,7 @@ static void set_shaders(Cpu *c, int stride) {
         p->stages[stage].const_size = *(const uint32_t *)(control + 0x6FC);
         p->stage_mask |= 1u << stage;
     }
+    { static int nprog; ++nprog; if (nprog <= 40 || nprog % 50 == 0) LOG("[nvn] ProgramSetShaders #%d: %d stage(s), mask %#x, code %llx\n", nprog, n, p->stage_mask, (unsigned long long)p->stages[p->stage_mask & 1 ? 0 : 1].code_addr); }
     RET(1);
 }
 

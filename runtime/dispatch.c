@@ -1,5 +1,6 @@
 // Guest address -> recompiled function lookup, and host (HLE) function registry.
 #include <pthread.h>
+#include <stdatomic.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,6 +8,7 @@
 
 #include "gamelib.h"
 #include "hle.h"
+#include "kernel.h"
 
 typedef struct { const uint64_t *addrs; const GuestFn *fns; uint64_t count, lo, hi; } FnTable;
 static FnTable tables[GAME_NMODULES];
@@ -155,6 +157,15 @@ static GuestFn dispatch_slow(Cpu *c) {
     if (!f) {
         uint64_t off;
         const char *s = loader_symbol_at(c->x[30], &off);
+        {   // guest frame-pointer chain: who got here
+            uint64_t fp = c->x[29];
+            for (int i = 0; i < 24 && fp > 0x1000000000ull && !(fp & 7); i++) {
+                uint64_t *fr = (uint64_t *)(uintptr_t)fp;
+                LOG("[fatal] guest frame %d: ret %llx\n", i, (unsigned long long)fr[1]);
+                if (fr[0] <= fp) break;
+                fp = fr[0];
+            }
+        }
         FATAL("no function at %llx (lr=%llx %s+%llx)\n", pc, c->x[30], s ? s : "?", off);
     }
     DEntry *d = c->dcache;
@@ -228,10 +239,21 @@ void rt_fatal_trace(void) {
     plat_print_backtrace();
     Cpu *c = kernel_current_cpu();
     if (c) {
+        KThread *kt = kernel_current_thread();
+        if (kt) fprintf(stderr, "guest thread: t%llu handle %x\n", (unsigned long long)kt->id, kt->handle);
         fprintf(stderr, "guest: sp=%llx lr=%llx\n", c->sp, c->x[30]);
         for (int i = 0; i < 31; i += 4)
             fprintf(stderr, "  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx\n", i, c->x[i], i + 1,
                     c->x[i + 1], i + 2, c->x[i + 2], i + 3, c->x[i + 3]);
+        if (getenv("EOWRECOMP_DUMP_PTRS") && c->sp >= GUEST_LO && c->sp + 0x400 < GUEST_HI) {  // what the guest stack holds now
+            const uint64_t *q = (const uint64_t *)(uintptr_t)(c->sp & ~15ull);
+            for (int i = 0; i < 64; i += 4)
+                fprintf(stderr, "  [sp+%03x] %016llx %016llx %016llx %016llx\n", i * 8, (unsigned long long)q[i], (unsigned long long)q[i + 1], (unsigned long long)q[i + 2], (unsigned long long)q[i + 3]);
+            const uint8_t *pg = (const uint8_t *)(uintptr_t)(c->sp & ~0xFFFull);
+            int nz = 0;
+            for (int i = 0; i < 0x1000; i++) nz += pg[i] != 0;
+            fprintf(stderr, "  stack page %p: %d non-zero bytes of 4096\n", (const void *)pg, nz);
+        }
         if (getenv("EOWRECOMP_DUMP_PTRS")) {  // (debug) 64 bytes behind every register that points into the guest window
             for (int i = 0; i < 29; i++) {
                 uint64_t v = c->x[i];
@@ -278,7 +300,53 @@ void watch_arm(void) {
     pthread_create(&t, NULL, watch_thread, NULL);
 }
 
+// EOWRECOMP_STACK_GUARD=1 (debug): while a guest thread is blocked in a wait svc, the page that holds its svc frame is read-only; a write
+// into the 0x30 bytes at its sp (the wrapper's saved pointer, which comes back as garbage in the sporadic crash) by ANOTHER thread is
+// reported with the writer's function. Writes elsewhere in the page (legit out-parameters) just reopen the page.
+#define NGUARD 256
+static struct { _Atomic uint64_t page; uint64_t lo, hi, tid; } g_guard[NGUARD];
+static int guard_on = -1;
+void rt_stack_guard_arm(uint64_t sp, uint64_t tid) {
+    if (guard_on < 0) guard_on = getenv("EOWRECOMP_STACK_GUARD") != NULL;
+    if (!guard_on) return;
+    int i = (int)(tid % NGUARD);
+    g_guard[i].lo = sp, g_guard[i].hi = sp + 0x30, g_guard[i].tid = tid;
+    atomic_store(&g_guard[i].page, sp & ~(uint64_t)(PLAT_PAGE - 1));
+    plat_protect(sp & ~(uint64_t)(PLAT_PAGE - 1), PLAT_PAGE, PLAT_PROT_READ);
+}
+void rt_stack_guard_disarm(uint64_t tid) {
+    if (guard_on <= 0) return;
+    uint64_t pg = atomic_exchange(&g_guard[tid % NGUARD].page, 0);
+    if (pg) plat_protect(pg, PLAT_PAGE, PLAT_PROT_RW);
+}
+static bool guard_fault(uint64_t fa, uint64_t pc) {
+    if (guard_on <= 0) return false;
+    for (int i = 0; i < NGUARD; i++) {
+        uint64_t pg = atomic_load(&g_guard[i].page);
+        if (!pg || fa < pg || fa >= pg + PLAT_PAGE) continue;
+        KThread *me = kernel_current_thread();
+        static int nrep;
+        if (fa >= g_guard[i].lo && fa < g_guard[i].hi && (!me || me->id != g_guard[i].tid) && nrep < 30) {
+            nrep++;
+            const char *nm = host_sym(pc, NULL);
+            fprintf(stderr, "[guard] t%llu's svc frame %llx+%llx written by t%llu at host pc %llx (%s)\n", (unsigned long long)g_guard[i].tid,
+                    (unsigned long long)g_guard[i].lo, (unsigned long long)(fa - g_guard[i].lo), me ? (unsigned long long)me->id : 0ull,
+                    (unsigned long long)pc, nm ? nm : "?");
+            plat_print_backtrace();
+        }
+        plat_protect(pg, PLAT_PAGE, PLAT_PROT_RW);
+        return true;
+    }
+    // (the owner woke up between the fault and this handler: the page is writable again, just retry)
+    if (fa >= GUEST_LO && fa < GUEST_HI) {
+        plat_protect(fa & ~(uint64_t)(PLAT_PAGE - 1), PLAT_PAGE, PLAT_PROT_RW);
+        return true;
+    }
+    return false;
+}
+
 bool rt_fault_watch(uint64_t fa, uint64_t pc) {
+    if (guard_fault(fa, pc)) return true;
     if (!watch_page || fa < watch_page || fa >= watch_page + PLAT_PAGE) return false;
     if (fa >= g_watch_lo && fa < g_watch_hi) {
         static char seen[64][48];

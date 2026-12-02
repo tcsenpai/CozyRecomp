@@ -127,3 +127,24 @@ void tegra_swizzle(const uint8_t *src, uint8_t *dst, uint32_t wb, uint32_t hb, u
                    uint32_t bh_log2, uint32_t bd_log2) {
     copy_surface(src, dst, wb, hb, d, bpb, bh_log2, bd_log2, false);
 }
+
+// Linear region (rw x rh blocks at block position rx, ry; rd slices from slice rz, tightly packed) into the block-linear
+// level slice dst: what nvnTextureWriteTexels needs for a part of a level.
+void tegra_swizzle_region(const uint8_t *src, uint8_t *dst, uint32_t wb, uint32_t hb, uint32_t bpb, uint32_t bh_log2,
+                          uint32_t bd_log2, uint32_t rx, uint32_t ry, uint32_t rz, uint32_t rw, uint32_t rh, uint32_t rd) {
+    uint32_t row_bytes = wb * bpb, reg_bytes = rw * bpb;
+    uint32_t width_gobs = (row_bytes + 63) / 64;
+    uint32_t gob_rows = 8u << bh_log2;
+    uint64_t blocks_rows = (hb + gob_rows - 1) / gob_rows;
+    for (uint32_t z = 0; z < rd; z++)
+        for (uint32_t y = 0; y < rh; y++) {
+            const uint8_t *lin = src + ((uint64_t)z * rh + y) * reg_bytes;
+            for (uint32_t x = 0; x < reg_bytes;) {
+                uint32_t xb = rx * bpb + x;
+                uint32_t n = 16 - (xb & 15);  // up to the end of the 16-byte run in the swizzled layout
+                if (n > reg_bytes - x) n = reg_bytes - x;
+                memcpy(dst + gob_offset(xb, ry + y, rz + z, width_gobs, bh_log2, bd_log2, blocks_rows), lin + x, n);
+                x += n;
+            }
+        }
+}

@@ -20,6 +20,7 @@ import unicorn as uc
 from unicorn import arm64_const as A
 
 from analyze import eh_frame_functions
+from ehpads import landing_pads
 from lifter import Insn, Lifter, Unsupported, bits, emit_asm_batch, hx, sext
 from nso import Nso, R_AARCH64_RELATIVE
 
@@ -386,12 +387,26 @@ class Module:
         attr = '__attribute__((optnone, noinline)) ' if huge else ''
         if huge:
             self.stats['optnone'] += 1
-        out = [f'{attr}void {fname(entry)}(Cpu *CPU_RESTRICT c) {{']
+        # C++ landing pads (exceptions): the function is entered again at a pad by runtime/hle/unwind.c; the
+        # wrapper f_X registers its frame (EH_RUN, runtime/cpu.h) around the body f_X_b.
+        if not hasattr(self, '_pads'):
+            self._pads = sorted(self.base + x for x in landing_pads(self.nso))
+        i0 = bisect.bisect_left(self._pads, entry)
+        pads = [] if entry in hle else [p for p in self._pads[i0:] if p < end]
+        if pads:
+            self.stats['eh_functions'] += 1
+            labels = set(labels) | set(pads)
+        name = fname(entry) + ('_b' if pads else '')
+        out = [f'{"static " if pads else ""}{attr}void {name}(Cpu *CPU_RESTRICT c) {{']
         if entry in hle:
             out.append(f'    {sanitize(hle[entry])}(c);')
             out.append('}')
             return out
         out.append(f'    FN_ENTER({hx(entry)});')
+        if pads:
+            cases = ' '.join(f'case {hx(p)}: goto {label(p)};' for p in pads)
+            out.append(f'    if (__builtin_expect(c->lp_resume != 0, 0)) {{ uint64_t r_ = c->lp_resume; c->lp_resume = 0; '
+                       f'switch (r_) {{ {cases} default: break; }} }}')
         batch = []
         refs = set()
 
@@ -476,6 +491,8 @@ class Module:
             out.append(f'    switch (c->pc) {{ {cases} default: break; }}')
             out.append('    __attribute__((musttail)) return rt_dispatch(c);')
         out.append('}')
+        if pads:
+            out.append(f'void {fname(entry)}(Cpu *CPU_RESTRICT c) {{ EH_RUN({name}, {hx(entry)}, {hx(end)}); }}')
         self._refs = refs
         return out
 

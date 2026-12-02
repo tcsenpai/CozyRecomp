@@ -53,6 +53,8 @@ typedef struct {
     uint32_t handle_offset;  // byte offset of the texture handle in the bound texture cbuf
     uint8_t type;            // TEXTYPE_*
     bool shadow, is_array, is_image, bindless;
+    bool sep;                // separate texture + sampler (TEX.B): handle_offset = c[2] texture slot (0x160 + 8 i), smp_off = sampler slot (0x560 + 8 j)
+    uint16_t smp_off;
     uint32_t bindless_cbuf, bindless_offset;
 } ShaderTexture;
 

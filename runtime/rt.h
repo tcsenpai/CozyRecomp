@@ -35,6 +35,7 @@ typedef struct Module {
     uint64_t text_off, text_size, ro_off, ro_size, data_off, data_size;
     uint64_t dynamic, init, fini, init_array, init_array_sz, fini_array, fini_array_sz;
     uint64_t symtab, strtab, nsyms;
+    uint64_t eh_hdr;  // .eh_frame_hdr (MOD0), 0 if none: C++ exceptions (runtime/hle/unwind.c)
 } Module;
 
 extern Module g_modules[GAME_NMODULES];

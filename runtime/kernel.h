@@ -4,7 +4,10 @@
 
 #include "rt.h"
 
-#define STACK_BASE GUEST(0x7200000000ull)
+// (Was 0x7200000000: INSIDE the alias region 0x7100000000-0x7240000000. The SDK hands out thread-stack aliases (svcMapMemory dst) from the
+// stack region and Unity's 4 GB VAMM block from the alias region; with some entropy-dependent layouts they overlapped and the heap
+// overwrote waiting threads' stacks: the sporadic crash, ~30% of runs.)
+#define STACK_BASE GUEST(0x70C0000000ull)
 #define STACK_SIZE 0x0040000000ull
 
 typedef enum { KOBJ_THREAD = 1, KOBJ_EVENT, KOBJ_SESSION, KOBJ_SHMEM, KOBJ_TMEM } KType;

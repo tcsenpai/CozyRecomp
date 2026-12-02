@@ -1,4 +1,5 @@
 // A small Horizon kernel: handles, threads, synchronization, memory, and the SVC dispatcher.
+#include <sys/mman.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -108,40 +109,84 @@ static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
 
 // ------------------------------------------------------------------ memory map
 typedef struct { uint64_t addr, size; uint32_t type, perm; } Region;
-static Region regions[1024];
+#define MAX_REGIONS 8192
+static Region regions[MAX_REGIONS];  // sorted, never overlapping (QueryMemory is what the guest's own address-space allocator trusts)
 static int nregions;
+static pthread_mutex_t g_reg_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t heap_size;
 static uint64_t tls_next = TLS_BASE;
 uint64_t kernel_heap_size(void) { return heap_size; }  // bytes from HEAP_BASE set by SetHeapSize
 // Writable guest data regions (heap, mapped/physical memory, module .data): for debug/runtime memory scans.
 int kernel_data_regions(uint64_t *addr, uint64_t *size, int max) {
     int n = 0;
+    pthread_mutex_lock(&g_reg_lock);
     for (int i = 0; i < nregions && n < max; i++)
         if ((regions[i].perm & 2) && regions[i].type != 0xB && regions[i].type != 0xC) {
             addr[n] = regions[i].addr; size[n] = regions[i].size; n++;
         }
+    pthread_mutex_unlock(&g_reg_lock);
     return n;
 }
 
-static void region_add(uint64_t addr, uint64_t size, uint32_t type, uint32_t perm) {
-    if (nregions == 1024) FATAL("too many regions\n");
-    plat_commit(addr, size);  // back it before the OS writes there (Windows: file reads into the heap)
-    int i = nregions++;
-    while (i > 0 && regions[i - 1].addr > addr) { regions[i] = regions[i - 1]; i--; }
-    regions[i] = (Region){addr, size, type, perm};
-}
-
-static void region_remove(uint64_t addr) {
+// Remove [addr, addr+size) from the table, splitting regions that stick out of it (g_reg_lock held).
+static void region_cut(uint64_t addr, uint64_t size) {
+    uint64_t end = addr + size;
     for (int i = 0; i < nregions; i++) {
-        if (regions[i].addr == addr) {
-            memmove(&regions[i], &regions[i + 1], (nregions - i - 1) * sizeof(Region));
-            nregions--;
-            return;
-        }
+        Region r = regions[i];
+        if (r.addr + r.size <= addr || r.addr >= end) continue;
+        bool left = r.addr < addr, right = r.addr + r.size > end;
+        if (left && right) {  // a hole in the middle: two regions
+            if (nregions == MAX_REGIONS) FATAL("too many regions\n");
+            memmove(&regions[i + 2], &regions[i + 1], (nregions - i - 1) * sizeof(Region));
+            nregions++;
+            regions[i] = (Region){r.addr, addr - r.addr, r.type, r.perm};
+            regions[i + 1] = (Region){end, r.addr + r.size - end, r.type, r.perm};
+            i++;
+        } else if (left) regions[i].size = addr - r.addr;
+        else if (right) { regions[i].addr = end; regions[i].size = r.addr + r.size - end; }
+        else { memmove(&regions[i], &regions[i + 1], (nregions - i - 1) * sizeof(Region)); nregions--; i--; }
     }
 }
 
+// The guest maps overlapping and nested ranges (a commit that grows from the same address, an unmap of part of a
+// mapping): the table keeps exactly what is mapped now. It used to keep every call as its own entry and drop
+// one by its start address; QueryMemory then reported live memory as free and the guest's allocator put new
+// blocks over it (random heap corruption in some of the runs, whose layout depends on GetInfo's entropy).
+static void region_add(uint64_t addr, uint64_t size, uint32_t type, uint32_t perm) {
+    plat_commit(addr, size);  // back it before the OS writes there (Windows: file reads into the heap)
+    if (!size) return;
+    pthread_mutex_lock(&g_reg_lock);
+    region_cut(addr, size);
+    if (nregions == MAX_REGIONS) FATAL("too many regions\n");
+    int i = nregions++;
+    while (i > 0 && regions[i - 1].addr > addr) { regions[i] = regions[i - 1]; i--; }
+    regions[i] = (Region){addr, size, type, perm};
+    // merge with equal neighbours (contiguous same-state blocks are one block on Horizon)
+    if (i + 1 < nregions && regions[i + 1].addr == addr + size && regions[i + 1].type == type && regions[i + 1].perm == perm) {
+        regions[i].size += regions[i + 1].size;
+        memmove(&regions[i + 1], &regions[i + 2], (nregions - i - 2) * sizeof(Region));
+        nregions--;
+    }
+    if (i > 0 && regions[i - 1].addr + regions[i - 1].size == addr && regions[i - 1].type == type && regions[i - 1].perm == perm) {
+        regions[i - 1].size += regions[i].size;
+        memmove(&regions[i], &regions[i + 1], (nregions - i - 1) * sizeof(Region));
+        nregions--;
+    }
+    pthread_mutex_unlock(&g_reg_lock);
+}
+
+// size 0: the whole region that starts at addr (callers that only know the start)
+static void region_remove(uint64_t addr, uint64_t size) {
+    pthread_mutex_lock(&g_reg_lock);
+    if (!size)
+        for (int i = 0; i < nregions; i++)
+            if (regions[i].addr == addr) { size = regions[i].size; break; }
+    if (size) region_cut(addr, size);
+    pthread_mutex_unlock(&g_reg_lock);
+}
+
 static void query_memory(uint64_t addr, uint64_t out) {
+    pthread_mutex_lock(&g_reg_lock);
     uint64_t prev_end = 0;
     uint64_t info[5] = {0};  // addr, size, type|attr<<32, perm|ipc<<32, device|pad<<32
     for (int i = 0; i < nregions; i++) {
@@ -152,12 +197,14 @@ static void query_memory(uint64_t addr, uint64_t out) {
             info[2] = r->type;
             info[3] = r->perm;
             memcpy((void *)out, info, 0x28);
+            pthread_mutex_unlock(&g_reg_lock);
             return;
         }
         if (addr < r->addr) {
             info[0] = prev_end;
             info[1] = r->addr - prev_end;
             memcpy((void *)out, info, 0x28);
+            pthread_mutex_unlock(&g_reg_lock);
             return;
         }
         prev_end = r->addr + r->size;
@@ -165,6 +212,7 @@ static void query_memory(uint64_t addr, uint64_t out) {
     info[0] = prev_end;
     info[1] = (1ull << 39) - prev_end;
     memcpy((void *)out, info, 0x28);
+    pthread_mutex_unlock(&g_reg_lock);
 }
 
 // ------------------------------------------------------------------ threads
@@ -208,15 +256,18 @@ static KThread *thread_new(uint64_t entry, uint64_t arg, uint64_t stack_top, int
     t->entry = entry;
     t->prio = prio;
     t->core = core < 0 ? 0 : core;
-    t->id = next_thread_id++;
     t->cpu.x[0] = arg;
     t->cpu.sp = stack_top & ~15ull;
     t->cpu.excl_addr = ~0ull;
+    t->cpu.thread = t;
+    pthread_mutex_lock(&g_klock);
+    // The id and the TLS slot are handed out under the lock: guest threads create threads concurrently, and two threads that got
+    // the same slot shared one TLS block (the IPC message buffer at +0x100 and the SDK's current-thread pointer): file reads landing in
+    // another thread's buffers (JSON/shader/mesh data found inside waiting threads' stacks) and corrupted thread state.
+    t->id = next_thread_id++;
     t->tlr = tls_next;
     tls_next += 0x200;
     t->cpu.tpidrro = t->tlr;
-    t->cpu.thread = t;
-    pthread_mutex_lock(&g_klock);
     t->anext = g_threads;
     g_threads = t;
     pthread_mutex_unlock(&g_klock);
@@ -479,7 +530,12 @@ static uint32_t svc_wait_synchronization(uint64_t handles_ptr, int32_t count, in
     for (;;) {
         for (int i = 0; i < count; i++) {
             KObject *o = handle_get(hs[i]);
-            if (!o) { r = R_INVALID_HANDLE; goto out; }
+            if (!o) {
+                r = R_INVALID_HANDLE;
+                LOG("[kernel] WaitSynchronization: invalid handle %x at %d of %d (array %p, thread %x, lr %llx)\n", hs[i], i, count, (void *)hs, t ? t->handle : 0,
+                    (unsigned long long)(t ? t->cpu.x[30] : 0));
+                goto out;
+            }
             if (o->signaled) { *index = i; r = R_OK; goto out; }
         }
         if (t->cancel) { t->cancel = false; r = R_CANCELLED; goto out; }
@@ -570,10 +626,16 @@ static uint32_t svc_get_thread_context3(uint64_t out, uint32_t handle) {  // Thr
     return R_OK;
 }
 
+void rt_stack_guard_arm(uint64_t sp, uint64_t tid);
+void rt_stack_guard_disarm(uint64_t tid);
 void rt_svc(Cpu *c, uint32_t imm, uint64_t pc) {
     rt_unwind_point();
     if (t_cur) { thread_pause_point(); t_cur->in_svc = 1; }
+    // EOWRECOMP_STACK_GUARD=1 (debug, runtime/dispatch.c): who writes into a waiting thread's svc frame
+    bool wp = t_cur && (imm == 0x18 || imm == 0x1a || imm == 0x1c || imm == 0x0b || imm == 0x34);
+    if (wp) rt_stack_guard_arm(c->sp, t_cur->id);
     svc_entry(c, imm, pc);
+    if (wp) rt_stack_guard_disarm(t_cur->id);
     if (t_cur) { t_cur->in_svc = 0; thread_pause_point(); }
     rt_unwind_point();
 }
@@ -638,8 +700,20 @@ static void svc_entry(Cpu *c, uint32_t imm, uint64_t pc) {
     if (trace_svc < 0) trace_svc = getenv("EOWRECOMP_TRACE_SVC") != NULL;
     if (!trace_svc) return svc_impl(c, imm, pc);
     uint64_t in[4] = {c->x[0], c->x[1], c->x[2], c->x[3]};
+    unsigned long long tid = t_cur ? t_cur->id : 0;
+    if (imm == 0x18 || imm == 0x1a || imm == 0x1c || imm == 0x0b || imm == 0x34)  // (the blocking ones: shown on entry, they may never return)
+        LOG("[svc] t%llu >%02x(%llx, %llx, %llx, %llx) @%llx\n", tid, imm, in[0], in[1], in[2], in[3], pc);
+    if (imm == 0x18 && in[2] > 0 && in[2] < 8) {  // WaitSynchronization: what it waits on (handle:type, type 1 thread 2 event 3 session 4 shmem)
+        char b[160]; int n = 0;
+        for (uint64_t i = 0; i < in[2]; i++) {
+            uint32_t h = ((uint32_t *)(uintptr_t)in[1])[i];
+            KObject *o = handle_get(h);
+            n += snprintf(b + n, sizeof b - n, " %x:%d", h, o ? (int)o->type : -1);
+        }
+        LOG("[svc] t%llu   waits on%s\n", tid, b);
+    }
     svc_impl(c, imm, pc);
-    LOG("[svc] %02x(%llx, %llx, %llx, %llx) -> %llx %llx %llx  @%llx\n", imm, in[0], in[1], in[2], in[3], c->x[0],
+    LOG("[svc] t%llu %02x(%llx, %llx, %llx, %llx) -> %llx %llx %llx  @%llx\n", tid, imm, in[0], in[1], in[2], in[3], c->x[0],
         c->x[1], c->x[2], pc);
 }
 
@@ -651,7 +725,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         if (size > HEAP_MAX) { x[0] = R_OUT_OF_RESOURCE; break; }
         uint64_t old = heap_size;
         heap_size = size;
-        region_remove(HEAP_BASE);
+        region_remove(HEAP_BASE, old);
         if (size) region_add(HEAP_BASE, size, 5, 3);
         if (size) plat_heap_gpu_backing(HEAP_BASE, size, old);  // (phones: GPU-visible memory, runtime/platform/android.c)
         x[0] = R_OK;
@@ -666,7 +740,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         break;
     case 0x05:  // UnmapMemory(dst, src, size): copy back
         memcpy((void *)x[1], (void *)x[0], x[2]);
-        region_remove(x[0]);
+        region_remove(x[0], x[2]);
         x[0] = R_OK;
         break;
     case 0x06:  // QueryMemory(out_info, _, addr)
@@ -751,7 +825,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         x[0] = R_OK;
         break;
     }
-    case 0x14: region_remove(x[1]); x[0] = R_OK; break;  // UnmapSharedMemory
+    case 0x14: region_remove(x[1], x[2]); x[0] = R_OK; break;  // UnmapSharedMemory
     case 0x15: {  // CreateTransferMemory(_, addr, size, perm)
         KTransferMem *t = calloc(1, sizeof *t);
         t->obj.type = KOBJ_TMEM;
@@ -862,7 +936,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         break;
     case 0x2D:  // UnmapPhysicalMemory
         phys_map(x[0], x[1], false);
-        region_remove(x[0]);
+        region_remove(x[0], x[1]);
         x[0] = R_OK;
         break;
     case 0x32: x[0] = svc_set_thread_activity((uint32_t)x[0], (uint32_t)x[1]); break;
@@ -928,7 +1002,9 @@ void kernel_reset(void) {
     g_waitlist = NULL;
     g_syncwaiters = NULL;
     memset(handles, 0, sizeof handles);
+    pthread_mutex_lock(&g_reg_lock);
     nregions = 0;
+    pthread_mutex_unlock(&g_reg_lock);
     heap_size = 0;
     tls_next = TLS_BASE;
     next_thread_id = 0x50;

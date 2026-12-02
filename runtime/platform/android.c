@@ -325,9 +325,9 @@ const char *plat_symbol(uint64_t pc, uint64_t *offset) {
 void plat_fatal_notice(void) {
     fflush(stderr);
     char text[1600];
-    snprintf(text, sizeof text, "EoWRecomp stopped because of an error.\n\nDetails: %s",
+    snprintf(text, sizeof text, "CozyRecompiled stopped because of an error.\n\nDetails: %s",
              g_log_path[0] ? g_log_path : "logcat (tag EoWRecomp)");
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "EoWRecomp", text, NULL);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "CozyRecompiled", text, NULL);
 }
 
 bool plat_module_name(uint64_t pc, char *out, size_t n) {
@@ -468,7 +468,9 @@ static void core_scan(void) {
     // The render thread gets the fastest core (it's the busier one: the driver's work as well as ours - an S20 FE's
     // dungeons got nearer 60 that way), the game's main thread the other big ones. EOWRECOMP_AFFINITY=main: the other
     // way round; =big: both on every big core, the scheduler choosing
-    int mode = e && !strcmp(e, "main") ? 0 : e && !strcmp(e, "big") ? 2 : 1;
+    // Cozy Grove (Unity): the game's main thread is the busy one (90% of a core, the render thread ~47%): "big" (both on every big core, the
+    // scheduler choosing) measured 45.6 fps at the camp vs 41.4-42.5 for render-on-the-fastest and 42.7-43.9 for main-on-the-fastest. =render: the old default
+    int mode = e && !strcmp(e, "main") ? 0 : e && !strcmp(e, "render") ? 1 : 2;
     for (int i = 0; i < n; i++) {
         bool fast = i == top, big = freq[i] == second;
         if (mode == 2 ? fast || big : mode == 1 ? big : fast) CPU_SET(i, &g_core_sets[PLAT_CORE_MAIN]);
@@ -516,6 +518,17 @@ void plat_thread_core(int role) {
                 for (int i = 0; i < 2; i++) if (g_hint_tids[i]) t[n++] = g_hint_tids[i];
                 p_set_threads(g_hint_session, t, n);
             }
+        }
+    }
+    {   // EOWRECOMP_ONE_CORE=<cpu> (debug): every thread on one core - no true parallelism, no cross-core memory ordering
+        static int one = -2;
+        if (one == -2) { const char *e = getenv("EOWRECOMP_ONE_CORE"); one = e ? atoi(e) : -1; }
+        if (one >= 0) {
+            cpu_set_t only;
+            CPU_ZERO(&only);
+            CPU_SET(one, &only);
+            sched_setaffinity(0, sizeof only, &only);
+            return;
         }
     }
     if (!g_core_on || role < 0 || role > 2) return;

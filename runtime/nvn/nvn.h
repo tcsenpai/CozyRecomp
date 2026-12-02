@@ -28,6 +28,8 @@ typedef struct NvnTexture {
     uint64_t stride;
     uint64_t addr;  // guest address of texel storage
     NvnPool *pool;
+    uint64_t pool_guest;
+    uint64_t pool_lo, pool_hi;  // storage range of the pool at init (the NvnPool itself can be freed first)  // the guest NVNmemoryPool* (nvnTextureGetMemoryPool)
     uint64_t pool_offset;
     void *backend;  // renderer-side texture
     uint64_t debug_id;

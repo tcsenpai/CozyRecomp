@@ -77,3 +77,22 @@ _libc_patch(0x700c531068, 0xF81E0FF3, 'memmove(%s, %s, c->x[2]);' % (_P % 0, _P 
 _libc_patch(0x700c5171c0, 0xB4000162, 'c->x[0] = (uint32_t)memcmp(%s, %s, c->x[2]);' % (_P % 0, _P % 1))  # memcmp: cbz x2
 _libc_patch(0x700c5553a8, 0xAA0003E8, 'c->x[0] = strlen((const char *)(uintptr_t)c->x[0]);')              # strlen: mov x8, x0
 _libc_patch(0x700c5172c0, 0x4A000028, 'c->x[0] = (uint32_t)strcmp((const char *)(uintptr_t)c->x[0], (const char *)(uintptr_t)c->x[1]);')  # strcmp: eor w8, w1, w0
+
+
+# Time mod "extra days" (runtime/hle/timemod.c): whole days added to the game's one gameplay clock, TimeController
+# (its epoch: DateTime.Now ticks at launch + monotonic seconds). The host functions live in the app (libmain), declared
+# here at their use since the generated files include only cpu.h. DateTime values travel in x0 as dateData: ticks in the
+# low 62 bits, Kind in the top 2; adding or subtracting a few days of ticks leaves the Kind alone.
+def _tm_tick(gen, a):  # TimeController.Update entry, every frame on the main thread, x0 = the TimeController
+    expect(gen, a - GUEST_SHIFT, 0xD10143FF)  # sub sp, sp, #0x50
+    return '{ extern void timemod_tick(Cpu *); timemod_tick(c); c->sp = (uint64_t)(c->sp - 0x50ull); }'
+
+
+def _tm_launch(gen, a):  # TimeController.ResetToLocal, right after DateTime.get_Now: the epoch starts N days ahead
+    expect(gen, a - GUEST_SHIFT, 0xF90007E0)  # str x0, [sp, #8]
+    return '{ extern int64_t timemod_offset_ticks(void); c->x[0] += (uint64_t)timemod_offset_ticks(); ST64(c->sp + 8, c->x[0]); }'
+
+
+PATCHES[0x700169ee60] = _tm_tick
+PATCHES[0x700169ea14] = _tm_launch
+

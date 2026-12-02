@@ -104,8 +104,9 @@ PATCHES[0x700169ea14] = _tm_launch
 def _tm_real_date(getter, word):
     def p(gen, a):
         expect(gen, a - GUEST_SHIFT, word)
-        return ('{ extern int64_t timemod_date_offset_ticks(void); c->x[30] = 0x%xull; %s(c); '
-                'c->x[0] -= (uint64_t)timemod_date_offset_ticks(); }' % (a + 4 - GUEST_SHIFT, getter))
+        # (the generator declares only the callees of the instructions it lifts: the getter is declared here)
+        return ('{ extern int64_t timemod_date_offset_ticks(void); extern void %s(Cpu *); c->x[30] = 0x%xull; %s(c); '
+                'c->x[0] -= (uint64_t)timemod_date_offset_ticks(); }' % (getter, a + 4 - GUEST_SHIFT, getter))
     return p
 
 

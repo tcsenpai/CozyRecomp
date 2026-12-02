@@ -17,7 +17,11 @@
 // Patches (tools/patches.py): TimeController.Update entry -> timemod_tick, CheckForGameDayChange entry -> timemod_guard; ResetToLocal adds the offset to
 // DateTime.Now; the HUD date and ScheduleController.Update subtract it again (time_real_date).
 #include "timemod.h"
+#include "timemod_info.h"
 
+#include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -60,12 +64,30 @@ static long long g_anchor, g_n_base;
 static int g_anchor_h;
 static double g_last_due_check;
 static long long g_p, g_d;  // the last reset_due: custom days and real days since the anchor (for the log)
+static uint64_t g_loaded_ts;  // the TimeState last logged at load (a new one: another save started)
+// The menu's view (render thread): copied under the lock every frame; the request comes back the other way.
+static pthread_mutex_t g_info_lock = PTHREAD_MUTEX_INITIALIZER;
+static TimemodInfo g_info;
+static atomic_bool g_req_day;
 
 RT_ON_RESET(timemod_reset) {
     g_loaded = false, g_n = 0, g_play_s = 0, g_last_mono = g_last_saved_play = 0, g_skips = 0;
     g_last_campaign_day = -1, g_main_klass = 0;
-    g_anchor = g_n_base = 0, g_anchor_h = 0, g_last_due_check = 0;
+    g_anchor = g_n_base = 0, g_anchor_h = 0, g_last_due_check = 0, g_loaded_ts = 0;
+    atomic_store(&g_req_day, false);
+    pthread_mutex_lock(&g_info_lock);
+    g_info = (TimemodInfo){0};
+    pthread_mutex_unlock(&g_info_lock);
 }
+
+void timemod_info(TimemodInfo *out) {
+    pthread_mutex_lock(&g_info_lock);
+    *out = g_info;
+    pthread_mutex_unlock(&g_info_lock);
+    out->day_requested = atomic_load(&g_req_day);
+}
+
+void timemod_request_day(void) { atomic_store(&g_req_day, true); }
 
 static bool ptr_ok(uint64_t p) { return p >= GUEST_LO && p < GUEST_HI && !(p & 7); }
 
@@ -247,6 +269,32 @@ static double interval_s(void) {
     return g_settings.time_extra_day_minutes * 60.0;
 }
 
+// The menu's snapshot (every frame: a few loads and an uncontended lock).
+static void publish(uint64_t tc, uint64_t ts, int h, double every) {
+    TimemodInfo i = {0};
+    if (ts) {
+        int64_t now = (int64_t)(LD64(tc + TC_CACHED_NOW) & TICKS_MASK);
+        i.in_game = true;
+        i.campaign_day = (int)LD32(ts + TS_CAMPAIGN_DAY);
+        i.extra_days = g_n;
+        i.game_date = (now - UNIX_EPOCH_TICKS) / 10000000;
+        i.real_date = i.game_date - g_n * 86400;
+        i.day_changing = LD8(tc + TC_PENDING_DAY) || LD64(tc + TC_ONGOING_DAY);
+        i.next_s = -1;
+        if (h) {
+            double period = h * hour_s(), since = (double)((long long)time(NULL) - g_anchor);
+            i.mode = TIMEMOD_HOURS, i.every = h;
+            if (g_anchor_h == h && since >= 0) i.next_s = (long long)(period - fmod(since, period) + 0.5);
+        } else if (every > 0) {
+            i.mode = TIMEMOD_MINUTES, i.every = (int)(every / 60 + 0.5);
+            i.next_s = (long long)(every > g_play_s ? every - g_play_s : 0);
+        }
+    }
+    pthread_mutex_lock(&g_info_lock);
+    g_info = i;
+    pthread_mutex_unlock(&g_info_lock);
+}
+
 // CheckForGameDayChange entry (x0 = the TimeController): the clock must never be behind the save (sidecar lost, an
 // older copy of the save restored...): whole days, so the time of day stays right. Here and not in Update: the game
 // also checks for a day change when a save starts running, before its first Update, and a check with the clock behind
@@ -255,9 +303,16 @@ void timemod_guard(Cpu *c) {
     uint64_t tc = c->x[0];
     if (!ptr_ok(tc)) return;
     load_once();
-    if (interval_s() <= 0 && !reset_hours() && !g_n) return;  // off, and never used on this save
     uint64_t ts = time_state();
     if (!ts) return;
+    if (ts != g_loaded_ts) {  // (the save's own values, before this session's first day check changes them)
+        char a[32], b[32];
+        g_loaded_ts = ts;
+        LOG("[timemod] save running: campaignDay=%d maxSeen %s lastGameTime %s, N=%lld\n", (int)LD32(ts + TS_CAMPAIGN_DAY),
+            fmt_ticks((int64_t)(LD64(ts + TS_MAX_SEEN) & TICKS_MASK), a, sizeof a),
+            fmt_ticks((int64_t)(LD64(ts + TS_LAST_GAME_TIME) & TICKS_MASK), b, sizeof b), (long long)g_n);
+    }
+    if (interval_s() <= 0 && !reset_hours() && !g_n) return;  // off, and never used on this save
     int64_t now = (int64_t)(LD64(tc + TC_CACHED_NOW) & TICKS_MASK), max_seen = (int64_t)(LD64(ts + TS_MAX_SEEN) & TICKS_MASK);
     if (now && max_seen > now) {
         char a[32], b[32];
@@ -274,16 +329,25 @@ void timemod_tick(Cpu *c) {
     load_once();
     int h = reset_hours();
     double every = h ? 0 : interval_s();  // (a custom day wins over play time)
-    if (every <= 0 && !h && !g_n) return;  // off, and never used on this save: the clock stays the plain wall clock
     uint64_t ts = time_state();
+    publish(tc, ts, h, every);
+    bool req = atomic_load(&g_req_day);
+    if (every <= 0 && !h && !g_n && !req) return;  // off, and never used on this save: the clock stays the plain wall clock
     if (!ts) return;
     char a[32], b[32];
     int64_t now = (int64_t)(LD64(tc + TC_CACHED_NOW) & TICKS_MASK), max_seen = (int64_t)(LD64(ts + TS_MAX_SEEN) & TICKS_MASK);
     int cd = (int)LD32(ts + TS_CAMPAIGN_DAY);
+    bool busy = LD8(tc + TC_PENDING_DAY) || LD64(tc + TC_ONGOING_DAY);  // the game's day change isn't done yet
     if (cd != g_last_campaign_day) {
         LOG("[timemod] campaignDay=%d (N=%lld, lastGameTime %s)\n", cd, (long long)g_n,
             fmt_ticks((int64_t)(LD64(ts + TS_LAST_GAME_TIME) & TICKS_MASK), a, sizeof a));
         g_last_campaign_day = cd;
+    }
+    if (req && !busy) {  // "New day now" from the menu: the same one-at-a-time path
+        atomic_store(&g_req_day, false);
+        add_days(tc, 1);
+        LOG("[timemod] +1 day (asked from the menu) N=%lld campaignDay=%d\n", (long long)g_n, cd);
+        return;
     }
     if (!h && g_anchor_h) reset_due();  // (switched off from the menu: drop the anchor)
     if (h) {  // custom day: what is due, checked once a second, added one day at a time
@@ -291,7 +355,7 @@ void timemod_tick(Cpu *c) {
         if (t - g_last_due_check < 1) return;
         g_last_due_check = t;
         long long due = reset_due();
-        if (due <= 0 || LD8(tc + TC_PENDING_DAY) || LD64(tc + TC_ONGOING_DAY)) return;
+        if (due <= 0 || busy) return;
         add_days(tc, 1);
         LOG("[timemod] +1 day (reset %d h) N=%lld campaignDay=%d due left %lld\n", h, (long long)g_n, cd, due - 1);
         return;
@@ -307,7 +371,7 @@ void timemod_tick(Cpu *c) {
         if (g_play_s - g_last_saved_play >= 60) save_sidecar();
         return;
     }
-    if (LD8(tc + TC_PENDING_DAY) || LD64(tc + TC_ONGOING_DAY)) return;  // the game's day change isn't done yet
+    if (busy) return;
     g_play_s = 0, g_skips++;
     add_days(tc, 1);
     LOG("[timemod] +1 day N=%lld campaignDay=%d now %s maxSeen %s\n", (long long)g_n, cd,

@@ -470,7 +470,7 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         if (pwrite(f->fd, (void *)(uintptr_t)a->addr, (size_t)size, off) < 0) resp->result = errno_result();
         break;
     }
-    case 2: fsync(f->fd); break;
+    case 2: fsync(f->fd); break;  // Flush
     case 3: if (ftruncate(f->fd, IN(int64_t, 0))) resp->result = errno_result(); break;
     case 4: {
         struct stat sb;
@@ -481,6 +481,8 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
     }
     default: LOG("[fs] IFile cmd %u (ok)\n", req->cmd);
     }
+    if (resp->result) LOG("[fs] IFile cmd %u %s -> %08x (errno %d: %s)\n", req->cmd, f->path, resp->result, errno, strerror(errno));
+    else if (getenv("EOWRECOMP_LOG_FILES") && req->cmd != 0) LOG("[fs] IFile cmd %u %s ok\n", req->cmd, f->path);
 }
 
 static void directory(Service *s, IpcReq *req, IpcResp *resp) {
@@ -600,6 +602,8 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     case 14: memset(resp->data, 0, 0x20); resp_size(resp, 0x20); break;
     default: LOG("[fs] IFileSystem cmd %u (ok)\n", req->cmd);
     }
+    if (resp->result) LOG("[fs] IFileSystem cmd %u %s -> %08x (errno %d: %s)\n", req->cmd, p, resp->result, errno, strerror(errno));
+    else if (getenv("EOWRECOMP_LOG_FILES")) LOG("[fs] IFileSystem cmd %u %s ok\n", req->cmd, p);
 }
 
 static Service *open_host_fs(const char *sub) {

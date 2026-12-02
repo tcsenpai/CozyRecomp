@@ -143,3 +143,7 @@ Lesson for the kit: never let the regions a guest SDK reads with GetInfo (alias,
 - Turnip v27.0.0-20261201 (Banners-Turnip, Mesa 0bcc50d) vs R8 (v26.0.0): 47.0 vs 49.3 fps in the camp; no gain, R8 stays.
   Note: EOWRECOMP_DRIVER=<file> only finds files already in files/res (extracted once from the APK, not refreshed on reinstall);
   a missing file silently falls back to the system driver (42.9 fps, so Turnip beats the Qualcomm driver here).
+- Profile (simpleperf, camp, no symbols for libmain): 78% of CPU in recompiled guest code, 12% runtime, 2% Turnip. Main thread = 47% of
+  samples; ~13% of it in ONE function: sdk f_700c530cb0 = guest memcpy (aligning forward copy, byte-shuffle loop).
+  tools/patches.py replaces its body with host memmove: camp 45.3 -> 50.8 fps, 2 Continue runs + 1 new game, 0 crashes, same picture.
+  Next candidates: other libc hot spots (see rt_dispatch 7% on main: indirect calls), +c8a61c4 = __aarch64_cas4_acq_rel (atomics helper).

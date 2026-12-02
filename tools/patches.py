@@ -44,3 +44,17 @@ def _null_obj_lookup(gen, a):
 
 
 PATCHES[_NULL_OBJ_LOOKUP] = _null_obj_lookup
+
+
+# Guest memcpy (sdk: f_700c530cb0, the aligning forward copy; ~13% of the main thread in the camp, profiled with simpleperf):
+# the recompiled byte/word shuffling loop becomes the host's memmove (a superset of a forward copy: same result for
+# non-overlapping buffers, and for the overlapping ones the guest routine's callers rely on being forward-safe).
+_GUEST_MEMCPY = 0x700c530cb0
+
+
+def _guest_memcpy(gen, a):
+    expect(gen, a - GUEST_SHIFT, 0xCB0103E8)  # neg x8, x1
+    return '{ memmove((void *)(uintptr_t)c->x[0], (void *)(uintptr_t)c->x[1], c->x[2]); return; }'
+
+
+PATCHES[_GUEST_MEMCPY] = _guest_memcpy

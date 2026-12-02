@@ -24,6 +24,17 @@ Playable start to finish in the parts tested so far: new game, loading an existi
 | Controls | on-screen touch controls, controllers (Nintendo layout by printed label) |
 | Not done | other devices untested, no macOS/Linux/Windows target for this game, no dual-screen panel yet |
 
+## Time Flow (optional)
+
+Cozy Grove moves on at the pace of the real calendar: one new day each real day. Time Flow, in the in-game menu
+(Game tab), lets new days come sooner, so the camp, the spirits and the quests refresh more often. It adds whole days,
+so the time of day, the light and the clock on screen stay real. Two settings, each optional and usable together:
+"While playing" gives a new day after so many minutes of play, and "While away" gives one for every so many hours
+the game was closed, added when you start it again. "Merge away days" can cap those, for example to one new day per
+24 hours away. A small "Day N" badge can sit next to the clock. Time Flow is off by default. It moves your save ahead
+in time, and turning it off keeps the days already added, so that save will not move on normally on a Switch until
+the real calendar catches up.
+
 ## How it works
 
 - **Recompiler** (`tools/`, Python): reads the ExeFS modules (`main`, `subsdk0`, `sdk`), finds every function, resolves

@@ -36,6 +36,14 @@ typedef struct {
     int prompts;         // PROMPTS_*: button glyphs (auto = follow the controller SDL reports): runtime/nvn/texpatch.c
     bool aspect_asked;   // the start screen's one-time "authentic 16:9 or unlocked?" question was answered
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
+    // Time mod (runtime/hle/timemod.c): minutes of play per extra game day, 0 = off (>= 5 otherwise); and the HUD date
+    // and the game's calendar (holidays, seasons) kept on the real date while the extra days run ahead
+    int time_extra_day_minutes;
+    int time_reset_hours;  // away days: one per H hours the game was closed (1..23), added at launch; 0 = off
+    int time_merge_hours;  // away days merged to at most one per M hours (0 = off, -1 = at most one in all)
+    bool time_real_date;
+    bool time_badge;  // the small "Day N" badge over the game (the menu's Game tab)
+    bool time_debug;  // Time Flow's numbers: extra days, real vs in-game date
 } Settings;
 
 extern Settings g_settings;

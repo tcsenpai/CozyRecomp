@@ -10,6 +10,7 @@
 #include "../hle.h"
 #include "../ipc.h"
 #include "../nxpkg.h"
+#include "../hle/timemod.h"
 
 // Replacement / extra RomFS files and separate save slots from a folder (in LAS Recomp: randomizer seeds). The
 // overlay machinery below stays for mod support; no folder is used yet.
@@ -606,14 +607,19 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     else if (getenv("EOWRECOMP_LOG_FILES")) LOG("[fs] IFileSystem cmd %u %s ok\n", req->cmd, p);
 }
 
-static Service *open_host_fs(const char *sub) {
-    HostFs *fs = calloc(1, sizeof *fs);
-    if (getenv("EOWRECOMP_SAVE_DIR")) g_save_dir = getenv("EOWRECOMP_SAVE_DIR");  // test runs use a scratch copy
-    else if (mod_dir()) {  // a mod folder has its own save slots
+const char *fs_save_dir(void) {
+    if (getenv("EOWRECOMP_SAVE_DIR")) return getenv("EOWRECOMP_SAVE_DIR");  // test runs use a scratch copy
+    if (mod_dir()) {  // a mod folder has its own save slots
         static char seed_save[600];
         snprintf(seed_save, sizeof seed_save, "%s/save", mod_dir());
-        g_save_dir = seed_save;
+        return seed_save;
     }
+    return "save";
+}
+
+static Service *open_host_fs(const char *sub) {
+    HostFs *fs = calloc(1, sizeof *fs);
+    g_save_dir = fs_save_dir();
     snprintf(fs->root, sizeof fs->root, "%s/%s", g_save_dir, sub);
     char cmd[1200];
     snprintf(cmd, sizeof cmd, "%s", fs->root);
@@ -641,6 +647,7 @@ static Service *open_host_fs(const char *sub) {
                     fclose(out); out = NULL;
                     if ((sf = fopen(stamp, "w"))) { fprintf(sf, "%lld\n", (long long)is.st_mtime); fclose(sf); }
                     LOG("[fs] imported import/cozygrove (%lld bytes) into %s\n", (long long)is.st_size, dst);
+                    timemod_on_import();
                 } else LOG("[fs] import/cozygrove found but can't copy it to %s\n", dst);
                 if (in) fclose(in);
                 if (out) fclose(out);

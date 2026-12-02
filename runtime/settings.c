@@ -22,6 +22,7 @@ Settings g_settings = {
     .reverb = true,
     .movie_audio = true,
     .show_fps = false,
+    .time_real_date = true,
     .upscaler = UPSCALE_SHARP,  // (MetalFX on macOS, AMD FSR 1 on Windows)
 #ifdef __ANDROID__
     .res_mode = RES_720,  // (a phone GPU at the display's 1080p: ~16 fps in the prologue on an Adreno 740)
@@ -108,6 +109,12 @@ void settings_load(void) {
             for (int i = 1; i < N_LANGUAGES; i++)
                 if (!strcmp(val, g_language_codes[i])) g_settings.language = i;
         }
+        else if (!strcmp(key, "time_extra_day_minutes")) g_settings.time_extra_day_minutes = atoi(val);
+        else if (!strcmp(key, "time_reset_hours")) g_settings.time_reset_hours = atoi(val);
+        else if (!strcmp(key, "time_merge_hours")) g_settings.time_merge_hours = !strcmp(val, "infinite") ? -1 : atoi(val);
+        else if (!strcmp(key, "time_badge")) g_settings.time_badge = atoi(val) != 0;
+        else if (!strcmp(key, "time_debug")) g_settings.time_debug = atoi(val) != 0;
+        else if (!strcmp(key, "time_real_date")) g_settings.time_real_date = atoi(val) != 0;
         else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0, tip_key = true;
         else if (!strcmp(key, "aspect_asked")) g_settings.aspect_asked = atoi(val) != 0, aspect_key = true;
         else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
@@ -117,6 +124,11 @@ void settings_load(void) {
     if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
+    if (g_settings.time_extra_day_minutes < 0) g_settings.time_extra_day_minutes = 0;
+    else if (g_settings.time_extra_day_minutes && g_settings.time_extra_day_minutes < 5)
+        g_settings.time_extra_day_minutes = 5;  // (each extra day plays the whole day-change sequence: not more often)
+    if (g_settings.time_reset_hours < 0 || g_settings.time_reset_hours >= 24) g_settings.time_reset_hours = 0;  // (>= 24: off)
+    if (g_settings.time_merge_hours < -1) g_settings.time_merge_hours = 0;
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
 }
 
@@ -144,6 +156,13 @@ void settings_save(void) {
     fprintf(f, "prompts = %s\n", prompts[g_settings.prompts & 3]);
     fprintf(f, "language = %s\n", g_language_codes[g_settings.language > LANG_AUTO && g_settings.language < N_LANGUAGES
                                                      ? g_settings.language : LANG_AUTO]);
+    fprintf(f, "time_extra_day_minutes = %d\n", g_settings.time_extra_day_minutes);
+    fprintf(f, "time_reset_hours = %d\n", g_settings.time_reset_hours);
+    if (g_settings.time_merge_hours == -1) fprintf(f, "time_merge_hours = infinite\n");
+    else fprintf(f, "time_merge_hours = %d\n", g_settings.time_merge_hours);
+    fprintf(f, "time_real_date = %d\n", g_settings.time_real_date);
+    fprintf(f, "time_badge = %d\n", g_settings.time_badge);
+    fprintf(f, "time_debug = %d\n", g_settings.time_debug);
     fprintf(f, "aspect_asked = %d\n", g_settings.aspect_asked);
     fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
     bind_settings_save(f);

@@ -79,23 +79,23 @@ the project this one grew out of, so a few names and screenshots in it refer to 
 - **Bringing a save from another emulator:** copy the save file to `files/import/cozygrove` before the first launch.
   Always keep a backup of your save before trying anything new.
 
-## Time Flow (experimental)
+## Time Flow
 
 *Cozy Grove* is built around "come back tomorrow": resources grow back, spirits ask for new things, and the story
 moves one day at a time. **Time Flow** is an optional feature that lets days pass faster so you can play more in the
 same sitting. It is off by default.
 
-- You choose how a new day comes: **every N hours of real time** (it keeps counting while the app is closed) or **every
-  M minutes of play**. When it happens you get the game's usual "new day" scene and the camp refreshes.
+- Two settings, each optional and usable together: **While playing** gives a new day after so many minutes of play, and
+  **While away** gives one for every so many hours the game was closed (added when you start it again). **Merge away
+  days** caps those, for example to one new day per 24 hours away, or at most one however long you were gone. When a
+  day comes you get the game's usual "new day" scene and the camp refreshes.
 - The clock and the lighting stay on real time, and so does the calendar (holidays and seasons follow the real date).
   Only the things that run on game days move ahead.
-- A small "Day N" badge next to the game's clock and a "Time Flow" page in the settings show what is going on. A
+- A small "Day N" badge next to the game's clock (with the time left until the next new day while playing) and a "Time Flow" page in the settings show what is going on. A
   "New day now" button skips ahead once when you want.
 - **One thing to know:** the days it adds are written into your save. Turning Time Flow off keeps them, it does not
   take them back. A save that is far ahead of the real calendar will wait for the real date to catch up if you open
   it on a real Switch. Back up your save first.
-
-This is under test and is developed on the `timemod` branch. It is not in the main branch yet.
 
 ## Questions
 

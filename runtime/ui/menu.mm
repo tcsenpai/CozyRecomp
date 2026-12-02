@@ -543,7 +543,7 @@ static void tab_game(void) {
     static const char *modes[] = {"Off", "Every few hours", "While playing"};
     snprintf(d, sizeof d, "%s\n\nEvery few hours: a new day after that many real hours, counted also while the game is "
                           "closed. While playing: a new day after that much play.\n\n%s", kWhat, kKeep);
-    if (opt_choice("Time flow", &mode, modes, 3, 0, d)) h = mode == 1 ? last_h : 0, m = mode == 2 ? last_m : 0;
+    if (opt_choice("Mode", &mode, modes, 3, 0, d)) h = mode == 1 ? last_h : 0, m = mode == 2 ? last_m : 0;
     opt_indent(1);
     if (mode == 1)
         opt_int("New day every", &h, 1, 23, 1, 6, "%d hours", "Real hours per game day, counted also while the game is "
@@ -552,6 +552,18 @@ static void tab_game(void) {
         opt_int("New day every", &m, 5, 240, 5, 45, "%d min of play", "Minutes of play per extra game day (30-60 "
                 "recommended): each new day plays the game's end-of-day scene.");
     opt_indent(-1);
+    // a gentle line while it is on, the full sentence for a save far ahead
+    if (mode || ti.extra_days > 0) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::SetWindowFontScale(0.82f);
+        if (ti.extra_days > 30)
+            ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "This save is %lld days ahead of the real calendar: it will "
+                               "not progress normally on a real Switch or after turning Time Flow off.", ti.extra_days);
+        else
+            ImGui::TextColored(ImVec4(0.62f, 0.64f, 0.58f, 1), "%s", kKeep);
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::PopTextWrapPos();
+    }
 
     if (ti.in_game) {
         opt_section("Today");
@@ -591,19 +603,6 @@ static void tab_game(void) {
         opt_action("Real / in-game date", v, "Today's real date, and the date the game's clock is on.");
     }
 
-    // a gentle line while it is on, the full sentence for a save far ahead
-    if (mode || ti.extra_days > 0) {
-        ImGui::Dummy(ImVec2(0, 6 * ImGui::GetFontSize() / 34));
-        ImGui::PushTextWrapPos(0);
-        ImGui::SetWindowFontScale(0.82f);
-        if (ti.extra_days > 30)
-            ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "This save is %lld days ahead of the real calendar: it will "
-                               "not progress normally on a real Switch or after turning Time Flow off.", ti.extra_days);
-        else
-            ImGui::TextColored(ImVec4(0.62f, 0.64f, 0.58f, 1), "%s", kKeep);
-        ImGui::SetWindowFontScale(1.0f);
-        ImGui::PopTextWrapPos();
-    }
     opt_end();
 }
 
@@ -614,12 +613,14 @@ static void time_badge_draw(float scale) {
     timemod_info(&ti);
     if (!ti.in_game) return;
     ImFont *f = g_menu_font ? g_menu_font : g_font;
-    float fs = 34 * scale, padx = 14 * scale, h = fs * 1.45f, r = h * 0.32f;
-    char num[48];
-    if (g_settings.time_debug && ti.extra_days) snprintf(num, sizeof num, "%d  +%lld", ti.campaign_day, ti.extra_days);
-    else snprintf(num, sizeof num, "%d", ti.campaign_day);
+    float fs = 37 * scale, padx = 15 * scale, h = fs * 1.45f, r = h * 0.32f;
+    char num[24], extra[24] = "";
+    snprintf(num, sizeof num, "%d", ti.campaign_day);
+    if (g_settings.time_debug && ti.extra_days) snprintf(extra, sizeof extra, "+%lld", ti.extra_days);  // (smaller, green)
     ImVec2 cap_t = f->CalcTextSizeA(fs * 0.78f, FLT_MAX, 0, "DAY"), num_t = f->CalcTextSizeA(fs, FLT_MAX, 0, num);
-    float cw = cap_t.x + 2 * padx, bw = num_t.x + 2 * padx, w = cw + bw;
+    ImVec2 ex_t = f->CalcTextSizeA(fs * 0.7f, FLT_MAX, 0, extra);
+    float ex_w = extra[0] ? ex_t.x + padx * 0.6f : 0;
+    float cw = cap_t.x + 2 * padx, bw = num_t.x + ex_w + 2 * padx, w = cw + bw;
     ImVec2 io = ImGui::GetIO().DisplaySize;
     float x = (io.x - w) * 0.5f, y = (touch_visible() ? 148 : 18) * scale;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
@@ -627,7 +628,11 @@ static void time_badge_draw(float scale) {
     dl->AddRectFilled(ImVec2(x, y), ImVec2(x + cw, y + h), IM_COL32(133, 186, 156, 235), r, ImDrawFlags_RoundCornersLeft);
     dl->AddRectFilled(ImVec2(x + cw, y), ImVec2(x + w, y + h), IM_COL32(250, 246, 224, 235), r, ImDrawFlags_RoundCornersRight);
     dl->AddText(f, fs * 0.78f, ImVec2(x + padx, y + (h - cap_t.y) * 0.5f), IM_COL32(250, 247, 232, 255), "DAY");
+    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(110, 90, 70, 70), r, 0, 1.5f * scale);
     dl->AddText(f, fs, ImVec2(x + cw + padx, y + (h - num_t.y) * 0.5f), IM_COL32(70, 52, 40, 255), num);
+    if (extra[0])
+        dl->AddText(f, fs * 0.7f, ImVec2(x + cw + padx + num_t.x + padx * 0.6f, y + (h - ex_t.y) * 0.5f + fs * 0.06f),
+                    IM_COL32(84, 150, 118, 255), extra);
 }
 
 // Quit: back to the start screen (in game: the game reboots to it) or out to the desktop. Each asks first (progress

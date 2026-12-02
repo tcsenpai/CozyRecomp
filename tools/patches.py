@@ -96,3 +96,19 @@ def _tm_launch(gen, a):  # TimeController.ResetToLocal, right after DateTime.get
 PATCHES[0x700169ee60] = _tm_tick
 PATCHES[0x700169ea14] = _tm_launch
 
+
+# The same mod, time_real_date: the HUD date (TimeController.Update: Now -> ToLocalizedDate -> GameUI.SetDayText) and the
+# calendar schedules (ScheduleController.Update: holidays, seasons, anything active during a schedule) take the game's
+# Now minus the extra days, so only gameplay timers and day-gated progress run ahead. Each site is a `bl` to the static
+# getter; the call is kept and its result shifted back.
+def _tm_real_date(getter, word):
+    def p(gen, a):
+        expect(gen, a - GUEST_SHIFT, word)
+        return ('{ extern int64_t timemod_date_offset_ticks(void); c->x[30] = 0x%xull; %s(c); '
+                'c->x[0] -= (uint64_t)timemod_date_offset_ticks(); }' % (a + 4 - GUEST_SHIFT, getter))
+    return p
+
+
+PATCHES[0x700169f110] = _tm_real_date('f_700169d320', 0x97FFF884)  # HUD date: bl TimeController.get_Now
+PATCHES[0x70018acbf8] = _tm_real_date('f_700169d320', 0x97F7C1CA)  # schedules: bl TimeController.get_Now
+PATCHES[0x70018acc04] = _tm_real_date('f_700169d410', 0x97F7C203)  # schedules: bl TimeController.get_ShiftedNow

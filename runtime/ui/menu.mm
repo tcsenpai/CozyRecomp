@@ -606,33 +606,38 @@ static void tab_game(void) {
     opt_end();
 }
 
-// The "Day N" badge over the game, in the look of the game's own HUD (the coin counter: a green cap and a cream body,
-// rounded, dark brown numbers), under the touch controls' top row when those are shown.
+// The "Day N" badge, part of the game's own footer: right-aligned just above its clock ("1:06 PM / December 2", the teal
+// block at the bottom right), in the footer's teal with cream text. That spot stays clear of what shows when the player
+// stands still (the button-hint bar bottom centre reaches x ~1530 of 1920, the HUD buttons bottom left) and of the touch
+// controls (B's circle ends left of it). Placed in the game's 16:9 image (boxed in other window shapes), scaled with it;
+// an image too small for the footer gets it at the top centre instead.
 static void time_badge_draw(float scale) {
     TimemodInfo ti;
     timemod_info(&ti);
     if (!ti.in_game) return;
+    ImVec2 ds = ImGui::GetIO().DisplaySize;
+    float gw = fminf(ds.x, ds.y * 16 / 9), gh = gw * 9 / 16, gx = (ds.x - gw) * 0.5f, gy = (ds.y - gh) * 0.5f;
+    float s = gh / 1080;  // (the game's HUD is laid out for 1080 p)
+    bool footer = gh >= 360;
+    if (!footer) s = scale;
     ImFont *f = g_menu_font ? g_menu_font : g_font;
-    float fs = 37 * scale, padx = 15 * scale, h = fs * 1.45f, r = h * 0.32f;
-    char num[24], extra[24] = "";
-    snprintf(num, sizeof num, "%d", ti.campaign_day);
-    if (g_settings.time_debug && ti.extra_days) snprintf(extra, sizeof extra, "+%lld", ti.extra_days);  // (smaller, green)
-    ImVec2 cap_t = f->CalcTextSizeA(fs * 0.78f, FLT_MAX, 0, "DAY"), num_t = f->CalcTextSizeA(fs, FLT_MAX, 0, num);
-    ImVec2 ex_t = f->CalcTextSizeA(fs * 0.7f, FLT_MAX, 0, extra);
-    float ex_w = extra[0] ? ex_t.x + padx * 0.6f : 0;
-    float cw = cap_t.x + 2 * padx, bw = num_t.x + ex_w + 2 * padx, w = cw + bw;
-    ImVec2 io = ImGui::GetIO().DisplaySize;
-    float x = (io.x - w) * 0.5f, y = (touch_visible() ? 148 : 18) * scale;
+    float fs = 31 * s, padx = 14 * s, h = 44 * s, r = h * 0.5f;
+    char txt[24], extra[24] = "";
+    snprintf(txt, sizeof txt, "Day %d", ti.campaign_day);
+    if (g_settings.time_debug && ti.extra_days) snprintf(extra, sizeof extra, "+%lld", ti.extra_days);  // (smaller, pale)
+    ImVec2 t = f->CalcTextSizeA(fs, FLT_MAX, 0, txt), e = f->CalcTextSizeA(fs * 0.72f, FLT_MAX, 0, extra);
+    float ew = extra[0] ? e.x + padx * 0.5f : 0, w = t.x + ew + 2 * padx;
+    float x, y;
+    if (footer) x = gx + gw - 24 * s - w, y = gy + gh - 132 * s;  // (bottom 948 of 1080: the clock's digits start ~955)
+    else x = (ds.x - w) * 0.5f, y = (touch_visible() ? 148 : 18) * s;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
-    dl->AddRectFilled(ImVec2(x + 2 * scale, y + 3 * scale), ImVec2(x + w + 2 * scale, y + h + 3 * scale), IM_COL32(40, 30, 20, 45), r);
-    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + cw, y + h), IM_COL32(133, 186, 156, 235), r, ImDrawFlags_RoundCornersLeft);
-    dl->AddRectFilled(ImVec2(x + cw, y), ImVec2(x + w, y + h), IM_COL32(250, 246, 224, 235), r, ImDrawFlags_RoundCornersRight);
-    dl->AddText(f, fs * 0.78f, ImVec2(x + padx, y + (h - cap_t.y) * 0.5f), IM_COL32(250, 247, 232, 255), "DAY");
-    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(110, 90, 70, 70), r, 0, 1.5f * scale);
-    dl->AddText(f, fs, ImVec2(x + cw + padx, y + (h - num_t.y) * 0.5f), IM_COL32(70, 52, 40, 255), num);
+    dl->AddRectFilled(ImVec2(x + 1.5f * s, y + 2.5f * s), ImVec2(x + w + 1.5f * s, y + h + 2.5f * s), IM_COL32(20, 40, 45, 50), r);
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(100, 171, 175, 240), r);  // (the footer's teal)
+    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(250, 246, 224, 170), r, 0, 1.5f * s);  // (apart from the wave)
+    dl->AddText(f, fs, ImVec2(x + padx, y + (h - t.y) * 0.5f), IM_COL32(251, 250, 242, 255), txt);
     if (extra[0])
-        dl->AddText(f, fs * 0.7f, ImVec2(x + cw + padx + num_t.x + padx * 0.6f, y + (h - ex_t.y) * 0.5f + fs * 0.06f),
-                    IM_COL32(84, 150, 118, 255), extra);
+        dl->AddText(f, fs * 0.72f, ImVec2(x + padx + t.x + padx * 0.5f, y + (h - e.y) * 0.5f + fs * 0.05f),
+                    IM_COL32(196, 223, 230, 255), extra);
 }
 
 // Quit: back to the start screen (in game: the game reboots to it) or out to the desktop. Each asks first (progress

@@ -624,23 +624,51 @@ static void time_badge_draw(float scale) {
     bool footer = gh >= 360;
     if (!footer) s = scale;
     ImFont *f = g_menu_font ? g_menu_font : g_font;
-    float fs = 31 * s, padx = 14 * s, h = 44 * s, r = h * 0.5f;
-    char txt[24], extra[24] = "";
-    snprintf(txt, sizeof txt, "Day %d", ti.campaign_day);
-    if (g_settings.time_debug && ti.extra_days) snprintf(extra, sizeof extra, "+%lld", ti.extra_days);  // (smaller, pale)
-    ImVec2 t = f->CalcTextSizeA(fs, FLT_MAX, 0, txt), e = f->CalcTextSizeA(fs * 0.72f, FLT_MAX, 0, extra);
-    float ew = extra[0] ? e.x + padx * 0.5f : 0, w = t.x + ew + 2 * padx;
+    float fs = 31 * s, padx = 14 * s, h = 44 * s, r = h * 0.5f, small = fs * 0.72f;
+    // The text only changes with the day or the countdown's minute: kept, with its sizes, until then (no per-frame
+    // formatting or text measuring). The countdown is the in-game schedule's (away days come at launch: none shown).
+    static struct { int day; long long extra, left_min; float fs; char txt[24], next[16], extra_s[16]; ImVec2 t, n, e; } c = {-1};
+    long long extra = g_settings.time_debug ? ti.extra_days : 0;
+    long long left_min = ti.mode == TIMEMOD_MINUTES && ti.next_s >= 0 && !ti.day_changing ? (ti.next_s + 59) / 60 : -1;
+    if (c.day != ti.campaign_day || c.extra != extra || c.left_min != left_min || c.fs != fs) {
+        c.day = ti.campaign_day, c.extra = extra, c.left_min = left_min, c.fs = fs;
+        snprintf(c.txt, sizeof c.txt, "Day %d", ti.campaign_day);
+        if (left_min < 0) c.next[0] = 0;
+        else if (left_min >= 60) snprintf(c.next, sizeof c.next, "%lldh%02lld", left_min / 60, left_min % 60);
+        else snprintf(c.next, sizeof c.next, "%lldm", left_min);
+        if (extra) snprintf(c.extra_s, sizeof c.extra_s, "+%lld", extra);
+        else c.extra_s[0] = 0;
+        c.t = f->CalcTextSizeA(fs, FLT_MAX, 0, c.txt);
+        c.n = f->CalcTextSizeA(small, FLT_MAX, 0, c.next);
+        c.e = f->CalcTextSizeA(small, FLT_MAX, 0, c.extra_s);
+    }
+    float icon = small * 0.78f, gap = padx * 0.55f;  // (a little clock before the countdown: "next new day in")
+    float nw = c.next[0] ? gap + icon + gap * 0.6f + c.n.x : 0, ew = c.extra_s[0] ? gap + c.e.x : 0;
+    float w = c.t.x + nw + ew + 2 * padx;
     float x, y;
-    if (footer) x = gx + gw - 24 * s - w, y = gy + gh - 132 * s - h;  // (its bottom at 948 of 1080: the clock's digits start ~960)
+    // (right edge 14 of 1080 from the image's edge: with the countdown it stays clear of the touch B button's circle)
+    if (footer) x = gx + gw - 14 * s - w, y = gy + gh - 132 * s - h;  // (its bottom at 948 of 1080: the clock's digits start ~960)
     else x = (ds.x - w) * 0.5f, y = (touch_visible() ? 148 : 18) * s;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
+    const ImU32 cream = IM_COL32(251, 250, 242, 255), pale = IM_COL32(196, 223, 230, 255);
     dl->AddRectFilled(ImVec2(x + 1.5f * s, y + 2.5f * s), ImVec2(x + w + 1.5f * s, y + h + 2.5f * s), IM_COL32(20, 40, 45, 50), r);
     dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(100, 171, 175, 240), r);  // (the footer's teal)
     dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(250, 246, 224, 170), r, 0, 1.5f * s);  // (apart from the wave)
-    dl->AddText(f, fs, ImVec2(x + padx, y + (h - t.y) * 0.5f), IM_COL32(251, 250, 242, 255), txt);
-    if (extra[0])
-        dl->AddText(f, fs * 0.72f, ImVec2(x + padx + t.x + padx * 0.5f, y + (h - e.y) * 0.5f + fs * 0.05f),
-                    IM_COL32(196, 223, 230, 255), extra);
+    float cx = x + padx;
+    dl->AddText(f, fs, ImVec2(cx, y + (h - c.t.y) * 0.5f), cream, c.txt);
+    cx += c.t.x;
+    float sy = y + (h - c.n.y) * 0.5f + fs * 0.05f;  // (the small texts' baseline, a hair low as the game's)
+    if (c.next[0]) {
+        ImVec2 o(cx + gap + icon * 0.5f, y + h * 0.5f + s);
+        float ir = icon * 0.5f;
+        dl->AddCircle(o, ir, pale, 0, 1.6f * s);
+        dl->AddLine(o, ImVec2(o.x, o.y - ir * 0.62f), pale, 1.6f * s);
+        dl->AddLine(o, ImVec2(o.x + ir * 0.48f, o.y), pale, 1.6f * s);
+        cx += gap + icon + gap * 0.6f;
+        dl->AddText(f, small, ImVec2(cx, sy), pale, c.next);
+        cx += c.n.x;
+    }
+    if (c.extra_s[0]) dl->AddText(f, small, ImVec2(cx + gap, sy), pale, c.extra_s);
 }
 
 // Quit: back to the start screen (in game: the game reboots to it) or out to the desktop. Each asks first (progress

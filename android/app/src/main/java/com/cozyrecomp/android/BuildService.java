@@ -33,7 +33,7 @@ public class BuildService extends Service {
         try {
             c.startForegroundService(i);
         } catch (Exception e) {  // (started from the background on Android 12+: the build goes on without it)
-            android.util.Log.w("EoWRecomp", "build service", e);
+            android.util.Log.w("CozyRecomp", "build service", e);
         }
     }
 
@@ -57,7 +57,7 @@ public class BuildService extends Service {
         ch.setShowBadge(false);
         nm.createNotificationChannel(ch);
         PowerManager pm = getSystemService(PowerManager.class);
-        mLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "EoWRecomp:gamebuild");
+        mLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CozyRecomp:gamebuild");
         mLock.setReferenceCounted(false);
         mLock.acquire(6 * 60 * 60 * 1000L);  // (a ceiling: released at the end of the build)
     }

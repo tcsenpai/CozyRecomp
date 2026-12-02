@@ -9,6 +9,11 @@
 // a sidecar file per save dir, and the save itself stores the virtual time, so turning the mod off keeps N (removing it
 // would put the clock behind the save: no new day and no regrowth until N real days pass).
 //
+// Two schedules: play time (time_extra_day_minutes: one day per M minutes of play) or a custom day of H real hours
+// (time_reset_hours, wins when set): wall-clock time since an anchor, also while the app is closed, minus the days the
+// real calendar already gives (the game's own midnights); the days owed for time away are added at once when the clock
+// starts, the ones that come due while playing one at a time.
+//
 // Patches (tools/patches.py): TimeController.Update entry -> timemod_tick, CheckForGameDayChange entry -> timemod_guard; ResetToLocal adds the offset to
 // DateTime.Now; the HUD date and ScheduleController.Update subtract it again (time_real_date).
 #include "timemod.h"
@@ -40,6 +45,7 @@
 // Main +0xF8 GameState, GameState +0x60 TimeState (docs: the dual-screen study's object graph)
 #define MAIN_TYPEINFO_SLOT 0x4a32948
 #define TEST_REPEAT_S 120  // EOWRECOMP_TIMEMOD_TEST: the extra days after the first one
+#define MAX_LAUNCH_CREDIT 30  // days owed for time away added at one launch at most (the rest is dropped: re-anchored)
 
 static bool g_loaded;
 static int64_t g_n;         // extra days applied to this save's clock
@@ -49,10 +55,16 @@ static int g_skips;         // extra days added this session
 static int g_last_campaign_day = -1;
 static uint64_t g_main_klass;
 static char g_sidecar[300];
+// time_reset_hours: the anchor (wall clock, Unix s) and N at that moment, and the H it was made for (0: none)
+static long long g_anchor, g_n_base;
+static int g_anchor_h;
+static double g_last_due_check;
+static long long g_p, g_d;  // the last reset_due: custom days and real days since the anchor (for the log)
 
 RT_ON_RESET(timemod_reset) {
     g_loaded = false, g_n = 0, g_play_s = 0, g_last_mono = g_last_saved_play = 0, g_skips = 0;
     g_last_campaign_day = -1, g_main_klass = 0;
+    g_anchor = g_n_base = 0, g_anchor_h = 0, g_last_due_check = 0;
 }
 
 static bool ptr_ok(uint64_t p) { return p >= GUEST_LO && p < GUEST_HI && !(p & 7); }
@@ -89,12 +101,16 @@ static void load_once(void) {
             double d;
             if (sscanf(line, " extra_days = %lld", &v) == 1 && v >= 0) g_n = v;
             else if (sscanf(line, " play_seconds = %lf", &d) == 1 && d >= 0) g_play_s = d;
+            else if (sscanf(line, " anchor_unix = %lld", &v) == 1) g_anchor = v;
+            else if (sscanf(line, " n_base = %lld", &v) == 1 && v >= 0) g_n_base = v;
+            else if (sscanf(line, " anchor_hours = %lld", &v) == 1) g_anchor_h = (int)v;
         }
         fclose(f);
     }
     g_last_saved_play = g_play_s;
-    LOG("[timemod] %s: extra_days=%lld play_seconds=%.0f (every %d min, real date %d)\n", g_sidecar, (long long)g_n,
-        g_play_s, g_settings.time_extra_day_minutes, g_settings.time_real_date);
+    LOG("[timemod] %s: extra_days=%lld play_seconds=%.0f anchor %lld/%dh n_base=%lld (every %d min, reset %d h, real date %d)\n",
+        g_sidecar, (long long)g_n, g_play_s, g_anchor, g_anchor_h, g_n_base, g_settings.time_extra_day_minutes,
+        g_settings.time_reset_hours, g_settings.time_real_date);
 }
 
 // Written whole to a temporary file and renamed, so a crash never leaves a half-written N.
@@ -106,13 +122,75 @@ static void save_sidecar(void) {
     fprintf(f, "# CozyRecomp time mod: extra game days on this save's clock. Do not lower it: the save would be ahead of "
                "the clock (no new days until it catches up).\nextra_days = %lld\nplay_seconds = %.0f\n",
             (long long)g_n, g_play_s);
+    if (g_anchor_h) fprintf(f, "anchor_unix = %lld\nn_base = %lld\nanchor_hours = %d\n", g_anchor, g_n_base, g_anchor_h);
     fclose(f);
     if (rename(tmp, g_sidecar)) LOG("[timemod] cannot replace %s\n", g_sidecar);
     g_last_saved_play = g_play_s;
 }
 
+// time_reset_hours, 1..23 (anything else: off)
+static int reset_hours(void) {
+    int h = g_settings.time_reset_hours;
+    return h > 0 && h < 24 ? h : 0;
+}
+
+// Seconds per hour of the custom day: EOWRECOMP_TIMEMOD_RESET_TEST=<s> makes an hour last s seconds (tests).
+static double hour_s(void) {
+    const char *t = ENV("EOWRECOMP_TIMEMOD_RESET_TEST");
+    return t && *t && atof(t) > 0 ? atof(t) : 3600;
+}
+
+// New anchor: now (EOWRECOMP_TIMEMOD_ANCHOR_AGO=<hours>: that many (test) hours ago, to fake time away), N as it is.
+static void reanchor(const char *why) {
+    const char *ago = ENV("EOWRECOMP_TIMEMOD_ANCHOR_AGO");
+    g_anchor = (long long)time(NULL) - (ago && *ago ? (long long)(atof(ago) * hour_s()) : 0);
+    g_n_base = g_n, g_anchor_h = reset_hours();
+    save_sidecar();
+    LOG("[timemod] reset day %d h: anchored (%s), n_base=%lld\n", g_anchor_h, why, g_n_base);
+}
+
+// Whole local days between two wall-clock times: the midnights the real calendar crosses, which give game days by
+// themselves (the game's clock follows the real date).
+static long long local_days(time_t a, time_t b) {
+    struct tm ta, tb;
+    localtime_r(&a, &ta), localtime_r(&b, &tb);
+    struct tm da = {.tm_year = ta.tm_year, .tm_mon = ta.tm_mon, .tm_mday = ta.tm_mday};
+    struct tm db = {.tm_year = tb.tm_year, .tm_mon = tb.tm_mon, .tm_mday = tb.tm_mday};
+    return ((long long)timegm(&db) - (long long)timegm(&da)) / 86400;
+}
+
+// The extra days time_reset_hours wants beyond N (<= 0: none). Custom days since the anchor P, minus the real days D
+// in that span, are the extras E; N should be n_base + E.
+static long long reset_due(void) {
+    int h = reset_hours();
+    if (!h) {
+        if (g_anchor_h) { g_anchor_h = 0, g_anchor = 0; save_sidecar(); LOG("[timemod] reset day off (N stays %lld)\n", (long long)g_n); }
+        return 0;
+    }
+    long long now = (long long)time(NULL);
+    if (g_anchor_h != h) reanchor(g_anchor_h ? "hours changed" : "enabled");
+    else if (now < g_anchor) reanchor("clock went back");
+    long long p = (long long)((now - g_anchor) / (h * hour_s())), d = local_days((time_t)g_anchor, (time_t)now);
+    long long e = p > d ? p - d : 0;
+    g_p = p, g_d = d;
+    return g_n_base + e - g_n;
+}
+
 int64_t timemod_offset_ticks(void) {
     load_once();
+    // Time away with a custom day: the days owed are added before the clock is built, so the game sees one jump and does
+    // its single day change at start, as after real days away.
+    long long due = reset_due();
+    if (g_anchor_h)
+        LOG("[timemod] reset day %d h: P=%lld D=%lld N=%lld n_base=%lld -> owed %lld\n", g_anchor_h, g_p, g_d,
+            (long long)g_n, g_n_base, due > 0 ? due : 0);
+    if (due > 0) {
+        long long credit = due > MAX_LAUNCH_CREDIT ? MAX_LAUNCH_CREDIT : due;
+        g_n += credit;
+        LOG("[timemod] reset day %d h: +%lld days for the time away (owed %lld)\n", g_anchor_h, credit, due);
+        if (due > credit) reanchor("launch credit capped");
+        else save_sidecar();
+    }
     if (g_n) LOG("[timemod] game clock starts %lld days ahead\n", (long long)g_n);
     return g_n * DAY_TICKS;
 }
@@ -124,7 +202,7 @@ int64_t timemod_date_offset_ticks(void) {
 void timemod_on_import(void) {
     load_once();
     LOG("[timemod] save imported: extra_days %lld -> 0\n", (long long)g_n);
-    g_n = 0, g_play_s = 0;
+    g_n = 0, g_play_s = 0, g_n_base = 0, g_anchor_h = 0, g_anchor = 0;  // (re-anchored at the next check)
     save_sidecar();
 }
 
@@ -177,7 +255,7 @@ void timemod_guard(Cpu *c) {
     uint64_t tc = c->x[0];
     if (!ptr_ok(tc)) return;
     load_once();
-    if (interval_s() <= 0 && !g_n) return;  // off, and never used on this save
+    if (interval_s() <= 0 && !reset_hours() && !g_n) return;  // off, and never used on this save
     uint64_t ts = time_state();
     if (!ts) return;
     int64_t now = (int64_t)(LD64(tc + TC_CACHED_NOW) & TICKS_MASK), max_seen = (int64_t)(LD64(ts + TS_MAX_SEEN) & TICKS_MASK);
@@ -194,8 +272,9 @@ void timemod_tick(Cpu *c) {
     uint64_t tc = c->x[0];
     if (!ptr_ok(tc) || !LD8(tc + TC_HAS_STARTED)) return;
     load_once();
-    double every = interval_s();
-    if (every <= 0 && !g_n) return;  // off, and never used on this save: the clock stays the plain wall clock
+    int h = reset_hours();
+    double every = h ? 0 : interval_s();  // (a custom day wins over play time)
+    if (every <= 0 && !h && !g_n) return;  // off, and never used on this save: the clock stays the plain wall clock
     uint64_t ts = time_state();
     if (!ts) return;
     char a[32], b[32];
@@ -205,6 +284,17 @@ void timemod_tick(Cpu *c) {
         LOG("[timemod] campaignDay=%d (N=%lld, lastGameTime %s)\n", cd, (long long)g_n,
             fmt_ticks((int64_t)(LD64(ts + TS_LAST_GAME_TIME) & TICKS_MASK), a, sizeof a));
         g_last_campaign_day = cd;
+    }
+    if (!h && g_anchor_h) reset_due();  // (switched off from the menu: drop the anchor)
+    if (h) {  // custom day: what is due, checked once a second, added one day at a time
+        double t = mono_s();
+        if (t - g_last_due_check < 1) return;
+        g_last_due_check = t;
+        long long due = reset_due();
+        if (due <= 0 || LD8(tc + TC_PENDING_DAY) || LD64(tc + TC_ONGOING_DAY)) return;
+        add_days(tc, 1);
+        LOG("[timemod] +1 day (reset %d h) N=%lld campaignDay=%d due left %lld\n", h, (long long)g_n, cd, due - 1);
+        return;
     }
     if (every <= 0) return;
 

@@ -4,8 +4,11 @@
 // eowrecomp.log in the data folder), backtraces come from the unwinder, and the "executable" is libmain.so.
 #define _GNU_SOURCE
 #include <SDL3/SDL.h>
+#include <android/choreographer.h>
 #include <android/hardware_buffer.h>
 #include <android/log.h>
+#include <android/looper.h>
+#include <android/native_window.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -585,6 +588,71 @@ void plat_frame_work(uint64_t busy_ns, uint64_t target_ns) {
 }
 
 void plat_thread_guest(int prio) { (void)prio; }  // (plat_thread_core places the threads on phones)
+
+// ---- display vsync (the frame limiter in runtime/nvn/vulkan/device.c lines its presents up with it)
+// A thread of its own with a looper takes Choreographer's frame callbacks (one wake-up per display refresh; their
+// time is the vsync in CLOCK_MONOTONIC, the plat_now_ns clock). The period is measured from consecutive callbacks
+// (a late callback that skipped a refresh is ignored).
+static _Atomic uint64_t g_vsync_last, g_vsync_period;
+
+static void vsync_cb(int64_t t, void *data) {
+    uint64_t prev = atomic_load(&g_vsync_last), per = atomic_load(&g_vsync_period);
+    if (prev && (uint64_t)t > prev) {
+        uint64_t d = (uint64_t)t - prev;
+        if (d > 4000000 && d < 50000000 && (!per || d < per * 3 / 2))
+            atomic_store(&g_vsync_period, per ? per + ((int64_t)d - (int64_t)per) / 8 : d);
+    }
+    atomic_store(&g_vsync_last, (uint64_t)t);
+    AChoreographer_postFrameCallback64((AChoreographer *)data, vsync_cb, data);
+}
+
+static void *vsync_thread(void *arg) {
+    (void)arg;
+    plat_thread_name("vsync");
+    plat_thread_realtime(0);
+    ALooper_prepare(0);
+    AChoreographer *c = AChoreographer_getInstance();
+    if (!c) { fprintf(stderr, "[vsync] no Choreographer\n"); return NULL; }
+    AChoreographer_postFrameCallback64(c, vsync_cb, c);
+    for (;;) ALooper_pollOnce(-1, NULL, NULL, NULL);
+    return NULL;
+}
+
+static void vsync_start(void) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, vsync_thread, NULL) == 0) pthread_detach(t);
+}
+
+bool plat_vsync(uint64_t *last_ns, uint64_t *period_ns) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, vsync_start);
+    uint64_t l = atomic_load(&g_vsync_last), p = atomic_load(&g_vsync_period);
+    if (!l || !p || plat_now_ns() - l > 200000000ull) return false;  // (not started yet, or stopped: in the background)
+    *last_ns = l, *period_ns = p;
+    return true;
+}
+
+// ANativeWindow_setFrameRate (Android 11): the compositor picks a display mode that fits the game's rate (60 Hz on a
+// 60 / 120 Hz panel). Asked again whenever the window's surface changes (SDL makes a new one after the background).
+void plat_display_rate(void *sdl_window, float fps) {
+    static ANativeWindow *last_win;
+    static float last_fps = -1;
+    ANativeWindow *w = sdl_window ? SDL_GetPointerProperty(SDL_GetWindowProperties((SDL_Window *)sdl_window),
+                                                           SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL) : NULL;
+    if (!w || (w == last_win && fps == last_fps)) return;
+    // (libnativewindow, not in the NDK's libandroid stub the app links: looked up once)
+    static int32_t (*set_rate)(ANativeWindow *, float, int8_t);
+    static bool looked;
+    if (!looked) {
+        looked = true;
+        void *h = dlopen("libnativewindow.so", RTLD_NOW);
+        set_rate = h ? (int32_t (*)(ANativeWindow *, float, int8_t))dlsym(h, "ANativeWindow_setFrameRate") : NULL;
+    }
+    if (!set_rate) return;
+    int r = set_rate(w, fps, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+    fprintf(stderr, "[vsync] display rate %.0f fps requested (%d)\n", fps, r);
+    last_win = w, last_fps = fps;
+}
 
 int plat_cpu_count(void) {
     cpu_set_t set;

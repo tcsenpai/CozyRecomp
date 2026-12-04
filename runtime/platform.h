@@ -52,6 +52,11 @@ void plat_children_elsewhere(bool begin);
 // Frame work report (phones: Android's performance hints, so the fast cores and clocks come when the game needs
 // them): the game thread's busy time of the frame against the frame's target; a no-op elsewhere
 void plat_frame_work(uint64_t busy_ns, uint64_t target_ns);
+// The display's vsync (phones: Choreographer): the latest vsync time (plat_now_ns clock) and the refresh period.
+// false when unknown (desktop): the frame limiter then runs on its own timer
+bool plat_vsync(uint64_t *last_ns, uint64_t *period_ns);
+// Ask the display for this refresh rate for the game's window (an SDL_Window *; 0 = no preference); a no-op elsewhere
+void plat_display_rate(void *sdl_window, float fps);
 
 // ---- process
 void plat_init(void);                                // first thing in main()

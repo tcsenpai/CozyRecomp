@@ -276,4 +276,6 @@ void plat_terminate(void) { _exit(0); }
 void plat_thread_core(int role) { (void)role; }
 void plat_children_elsewhere(bool begin) { (void)begin; }
 void plat_frame_work(uint64_t busy_ns, uint64_t target_ns) { (void)busy_ns, (void)target_ns; }
+bool plat_vsync(uint64_t *last_ns, uint64_t *period_ns) { (void)last_ns, (void)period_ns; return false; }
+void plat_display_rate(void *sdl_window, float fps) { (void)sdl_window, (void)fps; }
 void plat_thread_name(const char *name) { pthread_setname_np(pthread_self(), name); }

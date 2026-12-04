@@ -195,7 +195,9 @@ static int vk_counter_mode(void) {
 // Headroom in the 30 fps mode doesn't prove 60 fits (the user's 9 Nov run, castle and dungeon: 19 switches in 18 min,
 // each back at 60 for 5-100 s at 52-57 fps with the GPU near full, then down again - a visible stutter each time): a
 // fall back within 60 s of returning doubles the headroom needed next time (up to 2 min); 60 s held at 60 resets it.
-// EOWRECOMP_PACE=0: off.
+// Off by default since the frame limiter (device.c, CozyRecomp): it came with Echoes of Wisdom, whose counters
+// steered that game's 30 fps mode; here it only rewrote the counters and gave drops to 30 (7 in 20 min of play) for
+// no gain. EOWRECOMP_PACE=1: on. Measured and logged (EOWRECOMP_LOG_PACE) either way.
 // Trigger: 18 of 60, not 12. The 20 min Thor play log (7 drops, each with a return) shows drops at scene loads (frames of
 // 50-450 ms right after a 20 s stall: 12 slow frames in a second is easy to reach) and at 52-57 fps near-full-GPU spots;
 // a drop costs half the frame rate for minutes (doubling headroom), so it needs sustained slowness (30% of a second).
@@ -207,7 +209,7 @@ static uint64_t stat_pace_over;
 
 void vk_pace_frame(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("EOWRECOMP_PACE"); on = !e || atoi(e) != 0; }
+    if (on < 0) { const char *e = getenv("EOWRECOMP_PACE"); on = e && atoi(e) != 0; }
     static uint64_t last, last_wait;
     static uint8_t over[60];
     static int idx, nover, calm;
@@ -219,9 +221,10 @@ void vk_pace_frame(void) {
     if (first || p > 100000000ull) return;  // (loading, a hitch: not a pace)
     double busy = (p > wt ? p - wt : 0) / 1e6;
     avg = avg ? avg + (busy - avg) * 0.05 : busy;
-    static int log = -1;  // EOWRECOMP_LOG_PACE=1: each frame's period, vsync wait and busy time
+    static int log = -1;  // EOWRECOMP_LOG_PACE=1: each frame's period, idle time (with the limiter's sleep) and busy time
     if (log < 0) log = getenv("EOWRECOMP_LOG_PACE") != NULL;
-    if (log) LOG("[pace] period %.2f blocked %.2f busy %.2f ms\n", p / 1e6, wt / 1e6, busy);
+    extern uint64_t vk_limit_slept_ns(void);
+    if (log) LOG("[pace] period %.2f blocked %.2f busy %.2f ms slept %.2f\n", p / 1e6, wt / 1e6, busy, vk_limit_slept_ns() / 1e6);
     int o = busy > 16.2;
     stat_pace_over += o;
     nover += o - over[idx];

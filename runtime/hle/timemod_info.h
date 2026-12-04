@@ -17,6 +17,8 @@ typedef struct {
     long long real_date;     // the same minus the extra days
     int mode, every;         // TIMEMOD_*: every M minutes of play
     long long next_s;        // seconds of play to the next new day the mod brings, -1: none
+    int away_h;              // while away: one day per this many closed hours (0: off)
+    long long away_left_s;   // closed time still needed for the next away day, -1: off
     bool day_changing;       // the game's day change is pending or running
     bool day_requested;      // "New day now" asked, not done yet
 } TimemodInfo;

@@ -10,9 +10,11 @@
 // would put the clock behind the save: no new day and no regrowth until N real days pass).
 //
 // Two schedules, independent and combinable: while playing (time_extra_day_minutes: one day per M minutes of play,
-// added one at a time) and while away (time_reset_hours: one day per H hours the game was closed, added at once when
-// the clock starts, optionally merged: time_merge_hours). Real midnights crossed while away already give their days
-// (the game's clock follows the real date), so they count towards the away days.
+// added one at a time) and while away (time_reset_hours: one day per H hours the game was closed, the closed time
+// adding up across closes, added at once when the clock starts, optionally merged: time_merge_hours). Real midnights
+// crossed while away already give their days (the game's clock follows the real date), so they count towards the away
+// days. Every new day, whatever brought it (either schedule, "New day now", a real midnight), starts both counters
+// again from zero: no short day right after another.
 //
 // Patches (tools/patches.py): TimeController.Update entry -> timemod_tick, CheckForGameDayChange entry -> timemod_guard; ResetToLocal adds the offset to
 // DateTime.Now; the HUD date and ScheduleController.Update subtract it again (time_real_date).
@@ -61,6 +63,8 @@ static char g_sidecar[300];
 // time_reset_hours: when the game last ran this save (wall clock, Unix s; 0: not tracked, e.g. away days were off)
 static long long g_last_seen;
 static double g_last_seen_mono;
+static double g_away_s;  // closed time since the last new day (seconds), towards the next away day
+static int g_prev_busy = -1;  // the game's day change last frame (-1: not seen yet this session)
 static uint64_t g_loaded_ts;  // the TimeState last logged at load (a new one: another save started)
 // The menu's view (render thread): copied under the lock every frame; the request comes back the other way.
 static pthread_mutex_t g_info_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -70,7 +74,7 @@ static atomic_bool g_req_day;
 RT_ON_RESET(timemod_reset) {
     g_loaded = false, g_n = 0, g_play_s = 0, g_last_mono = g_last_saved_play = 0, g_skips = 0;
     g_last_campaign_day = -1, g_main_klass = 0;
-    g_last_seen = 0, g_last_seen_mono = 0, g_loaded_ts = 0;
+    g_last_seen = 0, g_last_seen_mono = 0, g_away_s = 0, g_prev_busy = -1, g_loaded_ts = 0;
     atomic_store(&g_req_day, false);
     pthread_mutex_lock(&g_info_lock);
     g_info = (TimemodInfo){0};
@@ -121,6 +125,7 @@ static void load_once(void) {
             if (sscanf(line, " extra_days = %lld", &v) == 1 && v >= 0) g_n = v;
             else if (sscanf(line, " play_seconds = %lf", &d) == 1 && d >= 0) g_play_s = d;
             else if (sscanf(line, " last_seen_unix = %lld", &v) == 1 && v > 0) g_last_seen = v;
+            else if (sscanf(line, " away_seconds = %lf", &d) == 1 && d >= 0) g_away_s = d;
         }
         fclose(f);
     }
@@ -139,7 +144,7 @@ static void save_sidecar(void) {
     fprintf(f, "# CozyRecomp time mod: extra game days on this save's clock. Do not lower it: the save would be ahead of "
                "the clock (no new days until it catches up).\nextra_days = %lld\nplay_seconds = %.0f\n",
             (long long)g_n, g_play_s);
-    if (g_last_seen) fprintf(f, "last_seen_unix = %lld\n", g_last_seen);
+    if (g_last_seen) fprintf(f, "last_seen_unix = %lld\naway_seconds = %.0f\n", g_last_seen, g_away_s);
     fclose(f);
     if (rename(tmp, g_sidecar)) LOG("[timemod] cannot replace %s\n", g_sidecar);
     g_last_saved_play = g_play_s;
@@ -167,9 +172,9 @@ static long long local_days(time_t a, time_t b) {
     return ((long long)timegm(&db) - (long long)timegm(&da)) / 86400;
 }
 
-// The days time away is worth: one per H hours closed, merged to one per M hours (time_merge_hours; -1: at most one),
-// minus the real midnights in that time (those come by themselves). Never fewer than none.
-static long long away_days(long long away_s, long long now, long long *days_out, long long *midnights_out) {
+// The days the closed time since the last new day is worth: one per H hours, merged to one per M hours
+// (time_merge_hours; -1: at most one), minus the real midnights of this last close (those come by themselves).
+static long long away_days(double away_s, long long closed_s, long long now, long long *days_out, long long *midnights_out) {
     int h = reset_hours(), m = g_settings.time_merge_hours;
     long long days = (long long)(away_s / (h * hour_s()));
     if (days > 0 && m == -1) days = 1;
@@ -178,7 +183,7 @@ static long long away_days(long long away_s, long long now, long long *days_out,
         if (merged < 1) merged = 1;
         if (days > merged) days = merged;
     }
-    long long d = local_days((time_t)(now - away_s), (time_t)now);
+    long long d = local_days((time_t)(now - closed_s), (time_t)now);
     *days_out = days, *midnights_out = d;
     return days > d ? days - d : 0;
 }
@@ -190,19 +195,24 @@ int64_t timemod_offset_ticks(void) {
     long long now = (long long)time(NULL);
     if (reset_hours()) {
         const char *fake = ENV("EOWRECOMP_TIMEMOD_AWAY");
-        long long away = (g_last_seen && now >= g_last_seen ? now - g_last_seen : 0) +
-                         (fake && *fake ? (long long)(atof(fake) * hour_s()) : 0);
-        if (away > 0) {
-            long long days, midnights, extra = away_days(away, now, &days, &midnights);
+        long long closed = (g_last_seen && now >= g_last_seen ? now - g_last_seen : 0) +
+                           (fake && *fake ? (long long)(atof(fake) * hour_s()) : 0);
+        g_away_s += closed;  // (adds up across closes until a new day)
+        if (closed > 0) {
+            long long days, midnights, extra = away_days(g_away_s, closed, now, &days, &midnights);
             long long credit = extra > MAX_LAUNCH_CREDIT ? MAX_LAUNCH_CREDIT : extra;
-            LOG("[timemod] away %.1f h (every %d h, merge %d h): %lld days, %lld real midnights -> +%lld days\n",
-                away / hour_s(), reset_hours(), g_settings.time_merge_hours, days, midnights, credit);
+            LOG("[timemod] away %.1f h, %.1f h since the last new day (every %d h, merge %d h): %lld days, %lld real "
+                "midnights -> +%lld days\n", closed / hour_s(), g_away_s / hour_s(), reset_hours(),
+                g_settings.time_merge_hours, days, midnights, credit);
             g_n += credit;
+            // a new day comes at start (ours or a real midnight's): both counters start again now (the day-change
+            // watch in the tick would see it too, but this way a credit is never counted twice)
+            if (days > 0 || midnights > 0) g_away_s = 0, g_play_s = 0;
         } else if (!g_last_seen) LOG("[timemod] away days on: counting from now\n");
         g_last_seen = now;
         save_sidecar();
-    } else if (g_last_seen) {  // (away days off: stop tracking, so turning them on later starts from then)
-        g_last_seen = 0;
+    } else if (g_last_seen || g_away_s) {  // (away days off: stop tracking, so turning them on later starts from then)
+        g_last_seen = 0, g_away_s = 0;
         save_sidecar();
     }
     if (g_n) LOG("[timemod] game clock starts %lld days ahead\n", (long long)g_n);
@@ -216,7 +226,7 @@ int64_t timemod_date_offset_ticks(void) {
 void timemod_on_import(void) {
     load_once();
     LOG("[timemod] save imported: extra_days %lld -> 0\n", (long long)g_n);
-    g_n = 0, g_play_s = 0, g_last_seen = 0;
+    g_n = 0, g_play_s = 0, g_last_seen = 0, g_away_s = 0;
     save_sidecar();
 }
 
@@ -262,7 +272,7 @@ static double interval_s(void) {
 }
 
 // The menu's snapshot (every frame: a few loads and an uncontended lock).
-static void publish(uint64_t tc, uint64_t ts, double every) {
+static void publish(uint64_t tc, uint64_t ts, double every, int h) {
     TimemodInfo i = {0};
     if (ts) {
         int64_t now = (int64_t)(LD64(tc + TC_CACHED_NOW) & TICKS_MASK);
@@ -277,6 +287,8 @@ static void publish(uint64_t tc, uint64_t ts, double every) {
             i.mode = TIMEMOD_MINUTES, i.every = (int)(every / 60 + 0.5);
             i.next_s = (long long)(every > g_play_s ? every - g_play_s : 0);
         }
+        i.away_h = h;
+        i.away_left_s = h ? (long long)(h * hour_s() > g_away_s ? h * hour_s() - g_away_s : 0) : -1;
     }
     pthread_mutex_lock(&g_info_lock);
     g_info = i;
@@ -318,7 +330,7 @@ void timemod_tick(Cpu *c) {
     int h = reset_hours();
     double every = interval_s();
     uint64_t ts = time_state();
-    publish(tc, ts, every);
+    publish(tc, ts, every, h);
     if (h && ts) {  // away days: when the game last ran, kept a minute fresh
         double t = mono_s();
         if (t - g_last_seen_mono >= 60) g_last_seen_mono = t, g_last_seen = (long long)time(NULL), save_sidecar();
@@ -330,10 +342,18 @@ void timemod_tick(Cpu *c) {
     int64_t now = (int64_t)(LD64(tc + TC_CACHED_NOW) & TICKS_MASK), max_seen = (int64_t)(LD64(ts + TS_MAX_SEEN) & TICKS_MASK);
     int cd = (int)LD32(ts + TS_CAMPAIGN_DAY);
     bool busy = LD8(tc + TC_PENDING_DAY) || LD64(tc + TC_ONGOING_DAY);  // the game's day change isn't done yet
+    bool new_day = g_prev_busy == 1 && !busy;  // a day change just ended (any cause, a real midnight too)
     if (cd != g_last_campaign_day) {
         LOG("[timemod] campaignDay=%d (N=%lld, lastGameTime %s)\n", cd, (long long)g_n,
             fmt_ticks((int64_t)(LD64(ts + TS_LAST_GAME_TIME) & TICKS_MASK), a, sizeof a));
+        if (g_last_campaign_day >= 0) new_day = true;
         g_last_campaign_day = cd;
+    }
+    g_prev_busy = busy;
+    if (new_day && (g_play_s > 0 || g_away_s > 0)) {  // the new morning starts both counters from zero
+        LOG("[timemod] new day: play %.0f s and away %.0f s start again from 0\n", g_play_s, g_away_s);
+        g_play_s = 0, g_away_s = 0;
+        save_sidecar();
     }
     if (req && !busy) {  // "New day now" from the menu: the same one-at-a-time path
         atomic_store(&g_req_day, false);
@@ -348,7 +368,7 @@ void timemod_tick(Cpu *c) {
     g_last_mono = t;
     if (dt < 0 || dt > 1) dt = 0;
     if (g_play_s < every) {  // (stops counting once due: a second day never stacks behind the first)
-        g_play_s += dt;
+        if (!busy) g_play_s += dt;  // (not during a day change: the new day starts the count)
         if (g_play_s - g_last_saved_play >= 60) save_sidecar();
         return;
     }

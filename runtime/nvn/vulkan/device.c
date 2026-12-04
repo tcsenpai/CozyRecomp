@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "../../paths.h"
+#include "../../platform.h"
 #include "../../settings.h"
 #include "../../ui/menu.h"
 #include "../../ui/touch.h"
@@ -692,7 +693,54 @@ void backend_represent(void) {
     else SDL_Delay(16);
 }
 
+// ---- frame limiter (Video tab "Frame rate limit", eowrecomp.ini fps_cap = 60 | 30 | 0)
+// Without it the game presents as fast as it can (MAILBOX: 340-440 fps at the title, 50-68 in the world): frames reach
+// the screen unevenly, one refresh shown for 16.7 ms and the next for 33. Here each present waits for its slot on
+// the display's vsync grid (the Choreographer's vsync time + EOWRECOMP_PACE_OFFSET_US, default 2 ms, so the image is
+// queued early in a refresh and the compositor takes it at the next one), one slot every 1 (60) or 2 (30) refreshes
+// of a 60 Hz panel. Absolute sleeps (clock_nanosleep TIMER_ABSTIME), drift-free: each target is put back on the grid.
+// A late frame presents at once (no wait), and the next one aims at the slot after it. Without a vsync source
+// (desktop) the slots come from the timer alone. EOWRECOMP_FPS_CAP=<n> overrides the setting (tests).
+extern __thread uint64_t g_blocked_ns;  // kernel.c: the presenting thread's idle time (exec.c vk_pace_frame)
+static uint64_t g_limit_slept;          // this frame's sleep in the limiter
+uint64_t vk_limit_slept_ns(void) { return g_limit_slept; }
+
+static int frame_cap(void) {
+    static int env = -2;
+    if (env == -2) { const char *e = getenv("EOWRECOMP_FPS_CAP"); env = e ? atoi(e) : -1; }
+    return env >= 0 ? env : g_settings.fps_cap;
+}
+
+static void frame_limit(void) {
+    static uint64_t next;  // the slot of the frame being presented
+    static int64_t off = -1;
+    if (off < 0) off = (getenv("EOWRECOMP_PACE_OFFSET_US") ? atoll(getenv("EOWRECOMP_PACE_OFFSET_US")) : 2000) * 1000;
+    int cap = frame_cap();
+    // the display: 60 Hz while limited (a 30 Hz mode isn't offered by the Thor's panel, 60 / 120 only: 30 = every
+    // second refresh at 60); no preference when off
+    plat_display_rate(window, cap > 0 ? 60.0f : 0.0f);
+    g_limit_slept = 0;
+    if (cap <= 0) { next = 0; return; }
+    uint64_t now = plat_now_ns(), vs = 0, per = 0;
+    bool grid = plat_vsync(&vs, &per);
+    if (!grid) per = 1000000000ull / 60;
+    uint64_t n = (uint64_t)llround(1e9 / cap / (double)per);
+    uint64_t frame = (n ? n : 1) * per;
+    bool resync = !next || now > next + 2 * frame;  // first frame, or after a stall (loading): start over from now
+    next = resync ? now : next + frame;
+    if (grid) {  // onto the display's grid: the nearest slot (only drift moves it), or the last one before now (resync)
+        int64_t d = (int64_t)next - (int64_t)(vs + (uint64_t)off);
+        int64_t k = resync ? (int64_t)floor((double)d / (double)per) : llround((double)d / (double)per);
+        next = (uint64_t)((int64_t)(vs + (uint64_t)off) + k * (int64_t)per);
+    }
+    if (next <= now) return;  // late (or resync): present now
+    plat_sleep_until_ns(next);
+    g_limit_slept = plat_now_ns() - now;
+    g_blocked_ns += g_limit_slept;  // (idle: vk_pace_frame's busy time leaves it out)
+}
+
 void backend_present(NvnTexture *t) {
+    frame_limit();
     g_last_presented = t;
     TexBackend *b = vk_tex(t, true);
     b->presented = true;
@@ -721,8 +769,9 @@ void backend_present(NvnTexture *t) {
         extern void widescreen_set_factor(float f);
         extern bool widescreen_allowed(void);
         // render scale + placement in the window: runtime/nvn/output_scale.c (Video tab "Internal resolution");
-        // no GPU timer here (-1): dynamic resolution goes by the frame time
+        // no GPU timer here (-1): dynamic resolution goes by the frame time, less the frame limiter's sleep
         OutScale os;
+        output_scale_limiter(g_limit_slept / 1e6, frame_cap() > 0 ? 1000.0 / frame_cap() : 0);
         output_scale(dw, dh, widescreen_allowed(), SDL_GetTicksNS() / 1e9, -1, &os);
         double sx = os.sx, sy = os.sy, vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh, shape = os.shape;
         // interiors / dungeons: their 16:9 centre, or the part inside a room wider than one screen

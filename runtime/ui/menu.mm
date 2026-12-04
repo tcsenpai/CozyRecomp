@@ -444,6 +444,15 @@ static void tab_display(void) {
         g_want_fullscreen_apply.store(true);
     }
     opt_toggle("Show FPS", &g_settings.show_fps, false, "Shows the frame rate in the top right corner.");
+    {   // runtime/nvn/vulkan/device.c frame_limit (fps_cap 0 / 30 / 60)
+        static const char *caps[] = {"Off", "30", "60"};
+        int ci = g_settings.fps_cap >= 60 ? 2 : g_settings.fps_cap > 0 ? 1 : 0;
+        if (opt_choice("Frame rate limit", &ci, caps, 3, 2,
+                       "60: one new picture on every refresh of the screen, evenly spaced, for the smoothest motion. "
+                       "30: steadier when the game can't keep 60 in busy places, and uses less battery. Off: as fast "
+                       "as the game runs, unevenly spaced.", false))
+            g_settings.fps_cap = ci == 2 ? 60 : ci == 1 ? 30 : 0;
+    }
 
     opt_section("Rendering");
     // display order -> RES_* (the ini / enum order predates the menu order)

@@ -11,7 +11,7 @@ import statistics as st
 import sys
 
 tag, sf, log = sys.argv[1:4]
-period_ns, pres, refresh = None, set(), ''
+period_ns, pres, refresh = None, {}, ''
 for line in open(sf, errors='replace'):
     p = line.split()
     if line.startswith('layer') or 'Mode' in line or 'FrameRate' in line:
@@ -22,9 +22,10 @@ for line in open(sf, errors='replace'):
     elif len(p) == 3 and all(x.isdigit() for x in p):
         a = int(p[1])
         if 0 < a < (1 << 62):
-            pres.add(a)
-pres = sorted(pres)
-gaps = [(b - a) / 1e6 for a, b in zip(pres, pres[1:]) if 0 < b - a < 100e6]  # (sample holes: not a frame gap)
+            pres[a] = int(p[0])  # actual present -> desired present (= the app's queue time: the frame's content time)
+shown = sorted(pres)
+gaps = [(b - a) / 1e6 for a, b in zip(shown, shown[1:]) if 0 < b - a < 100e6]  # (sample holes: not a frame gap)
+qs = [(pres[b] - pres[a]) / 1e6 for a, b in zip(shown, shown[1:]) if 0 < b - a < 100e6]
 vs = (period_ns or 16666667) / 1e6
 m = re.search(r'refreshRate=([\d.]+)', refresh)
 out = [f'{tag}: display {m.group(1) if m else "?"} Hz, vsync {vs:.2f} ms']
@@ -38,6 +39,10 @@ if gaps:
     # evenness: how often the gap changes from one frame to the next (each change = visible judder)
     ch = sum(1 for a, b in zip(k, k[1:]) if a != b) / max(1, n - 1)
     out.append(f'  gap changes frame to frame: {ch:.1%}')
+    # the content side: time between the queueing of consecutive SHOWN frames (mailbox drops the others); even
+    # motion needs this to match the display gaps, not just the display gaps to be 1 vsync
+    near = sum(1 for q, g in zip(qs, gaps) if abs(q - g) < 2.0) / n
+    out.append(f'  queue gaps of shown frames: mean {st.mean(qs):.2f} sd {st.pstdev(qs):.2f} ms; within 2 ms of the display gap {near:.1%}')
 L = open(log, errors='replace').read().splitlines()
 pace = [tuple(float(x) for x in m.groups()) for l in L
         for m in [re.search(r'\[pace\] period ([\d.]+) blocked ([\d.]+) busy ([\d.]+)', l)] if m][-1200:]  # the last ~20 s

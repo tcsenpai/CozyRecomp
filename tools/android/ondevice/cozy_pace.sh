@@ -4,7 +4,8 @@
 # player's save and eowrecomp.ini are never opened. Launch, PLAY, Continue, wait for the world, then sample
 # `dumpsys SurfaceFlinger --latency` (present times of the game's layer) for ~20 s and keep the EOWRECOMP_LOG_PACE log.
 # Writes out/runs/<tag>.{log,png,sf}; prints the analysis (tools/android/ondevice/pace_stats.py). Removes env.txt and
-# fc_settings.ini and stops the app at the end. First time: create save_fc:
+# fc_settings.ini and stops the app at the end. TITLE=1 in the environment: stay on the title screen (no Continue).
+# First time: create save_fc:
 #   adb shell run-as com.cozyrecomp.android sh -c 'mkdir -p <files>/save_fc/save_0 && cp <files>/save/save_0/cozygrove <files>/save_fc/save_0/'
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
@@ -21,8 +22,8 @@ adb push $S/env.txt $F/env.txt >/dev/null
 adb push $S/ini $F/fc_settings.ini >/dev/null
 adb shell am force-stop com.cozyrecomp.android; adb shell monkey -p com.cozyrecomp.android -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; sleep 6
 adb shell input tap 170 584; sleep 70
-adb shell input swipe 1775 675 1775 675 250; sleep 100
-L=\$(adb shell dumpsys SurfaceFlinger --list | grep -i cozyrecomp | grep -i surfaceview | grep -v Background | head -1 | tr -d '\r')
+if [ "${TITLE:-0}" = 1 ]; then sleep 20; else adb shell input swipe 1775 675 1775 675 250; sleep 100; fi
+L=\$(adb shell dumpsys SurfaceFlinger --list | grep -i cozyrecomp | grep -F BLAST | grep -i surfaceview | head -1 | tr -d '\r')
 { echo \"layer \$L\"; adb shell dumpsys display | grep -iE 'mActiveSfDisplayMode|renderFrameRate|frameRateOverride' | head -4
   for i in \$(seq 10); do echo '--- sample'; adb shell dumpsys SurfaceFlinger --latency \"'\$L'\"; sleep 2; done; } > out/runs/$T.sf
 adb exec-out screencap -p > out/runs/$T.png

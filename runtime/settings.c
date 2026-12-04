@@ -22,7 +22,7 @@ Settings g_settings = {
     .reverb = true,
     .movie_audio = true,
     .show_fps = false,
-    .fps_cap = 60,
+    .fps_cap = 0,  // (60 measured no evener than off in the camp: docs/private/COZY.md "Frame limiter")
     .time_real_date = true,
     .upscaler = UPSCALE_SHARP,  // (MetalFX on macOS, AMD FSR 1 on Windows)
 #ifdef __ANDROID__

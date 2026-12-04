@@ -32,8 +32,8 @@ Tested on one device, the **AYN Thor** (Snapdragon 8 Gen 2, Android 13). Other p
 | Controls | On-screen touch controls, or a controller with the Nintendo button layout (A, B, X, Y by the printed label) |
 | Sound | Works. If it feels quiet, raise `volume` in the settings file (see below) |
 
-Known limits: only the Thor has been tested, loading is slower than on a real Switch, and the game occasionally drops
-for a few seconds to its 30 fps mode.
+Known limits: only the Thor has been tested, and loading is slower than on a real Switch. In busy places the camp runs
+just under 60 frames per second, so a few frames stay on screen for two refreshes instead of one.
 
 ## What you need
 
@@ -75,6 +75,11 @@ the project this one grew out of, so a few names and screenshots in it refer to 
 - **Controls:** the on-screen buttons hide while a controller is in use and come back when you touch the screen.
 - **Where things live:** `Android/data/com.cozyrecomp.android/files/` on the device. Saves are in `save/`, the log in
   `eowrecomp.log`, and the settings file is `eowrecomp.ini` in the same place.
+- **Frame rate limit** (Video tab, or `fps_cap` in `eowrecomp.ini`): **Off** (the default) lets the game run as fast as
+  it can. **60** never draws more than one picture per screen refresh: the same smoothness, with less heat and battery
+  where the game could go faster (the title screen runs at over 400 frames per second without it). **30** shows every
+  picture for exactly two refreshes: the steadiest motion when the game can't hold 60, and the least battery. With
+  "Internal resolution: Dynamic", 30 also lets the picture stay sharper, because each frame has twice the time.
 - **Louder sound:** set `volume = 1.5` (up to 2.0) in `eowrecomp.ini`. Higher values can distort loud sounds.
 - **Bringing a save from another emulator:** copy the save file to `files/import/cozygrove` before the first launch.
   Always keep a backup of your save before trying anything new.

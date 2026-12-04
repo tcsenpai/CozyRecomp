@@ -537,11 +537,12 @@ static void tab_game(void) {
 
     opt_begin("##game", ImGui::GetFontSize() / 34);
     opt_section("Time Flow");
-    snprintf(d, sizeof d, "%s\n\nA new day after this much play, added while you play (30-60 min recommended). Each one "
-                          "plays the game's end-of-day scene.\n\n%s", kWhat, kKeep);
+    snprintf(d, sizeof d, "%s\n\nA new day after this much play (30-60 min recommended), with the game's end-of-day "
+                          "scene. The count starts again from zero at every new day, whatever brought it.\n\n%s", kWhat, kKeep);
     opt_int("While playing", &m, 0, 240, 5, 0, "every %d min", d, "Off");
-    snprintf(d, sizeof d, "%s\n\nA new day for every this many hours the game was closed, added when you start. Real "
-                          "midnights count towards them.\n\n%s", kWhat, kKeep);
+    snprintf(d, sizeof d, "%s\n\nA new day for every this many hours the game is closed, added when you start. Closed "
+                          "time adds up over several closes and starts again from zero at every new day. Real midnights "
+                          "count towards these days. The badge's moon shows the closed time still needed.\n\n%s", kWhat, kKeep);
     opt_int("While away", &h, 0, 23, 1, 0, "every %d hours", d, "Off");
     if (h) {  // the away days, merged: a long time away gives fewer, bigger steps
         static const char *merge_names[] = {"Off", "12 hours", "24 hours", "48 hours", "72 hours", "At most 1 day"};
@@ -578,6 +579,11 @@ static void tab_game(void) {
         else fmt_left(ti.next_s, left, sizeof left), snprintf(v, sizeof v, ti.mode == TIMEMOD_MINUTES ? "in %s of play" : "in %s", left);
         opt_action("Next new day", v, ti.mode == TIMEMOD_MINUTES ? "Counts only while you play." :
                                       "The game's own new day comes at midnight.");
+        if (ti.away_left_s >= 0) {
+            fmt_left(ti.away_left_s, left, sizeof left), snprintf(v, sizeof v, "after %s closed", left);
+            opt_action("Away day", v, "Closed time still needed for the next away day (the moon on the badge). It only "
+                                      "moves while the game is closed, and starts again from zero at every new day.");
+        }
         // two taps (a stray touch must not skip a day): the first arms it for a few seconds
         static double armed;
         double now = ImGui::GetTime();
@@ -624,51 +630,77 @@ static void time_badge_draw(float scale) {
     bool footer = gh >= 360;
     if (!footer) s = scale;
     ImFont *f = g_menu_font ? g_menu_font : g_font;
-    float fs = 31 * s, padx = 14 * s, h = 44 * s, r = h * 0.5f, small = fs * 0.72f;
-    // The text only changes with the day or the countdown's minute: kept, with its sizes, until then (no per-frame
-    // formatting or text measuring). The countdown is the in-game schedule's (away days come at launch: none shown).
-    static struct { int day; long long extra, left_min; float fs; char txt[24], next[16], extra_s[16]; ImVec2 t, n, e; } c = {-1};
+    float fs = 37 * s, small = 28 * s, padx = 16 * s, row1 = 46 * s, row2 = 32 * s;
+    // The text only changes with the day or a countdown's minute: kept, with its sizes, until then (no per-frame
+    // formatting or text measuring). A second, smaller row holds the countdowns: a clock for the next day while playing,
+    // a moon for the next day while away (closed time, so it only moves between sessions). Two rows keep the pill narrow:
+    // it stays right of the touch B button.
+    static struct {
+        int day; long long extra, play_min, away_min; float fs;
+        char txt[24], play[16], away[16], extra_s[16];
+        ImVec2 t, p, a, e;
+    } c = {-1};
     long long extra = g_settings.time_debug ? ti.extra_days : 0;
-    long long left_min = ti.mode == TIMEMOD_MINUTES && ti.next_s >= 0 && !ti.day_changing ? (ti.next_s + 59) / 60 : -1;
-    if (c.day != ti.campaign_day || c.extra != extra || c.left_min != left_min || c.fs != fs) {
-        c.day = ti.campaign_day, c.extra = extra, c.left_min = left_min, c.fs = fs;
+    long long play_min = ti.mode == TIMEMOD_MINUTES && ti.next_s >= 0 && !ti.day_changing ? (ti.next_s + 59) / 60 : -1;
+    long long away_min = ti.away_left_s >= 0 && !ti.day_changing ? (ti.away_left_s + 59) / 60 : -1;
+    auto fmt = [](char *b, size_t n, long long m) {
+        if (m < 0) b[0] = 0;
+        else if (m >= 60) snprintf(b, n, "%lldh%02lld", m / 60, m % 60);
+        else snprintf(b, n, "%lldm", m);
+    };
+    if (c.day != ti.campaign_day || c.extra != extra || c.play_min != play_min || c.away_min != away_min || c.fs != fs) {
+        c.day = ti.campaign_day, c.extra = extra, c.play_min = play_min, c.away_min = away_min, c.fs = fs;
         snprintf(c.txt, sizeof c.txt, "Day %d", ti.campaign_day);
-        if (left_min < 0) c.next[0] = 0;
-        else if (left_min >= 60) snprintf(c.next, sizeof c.next, "%lldh%02lld", left_min / 60, left_min % 60);
-        else snprintf(c.next, sizeof c.next, "%lldm", left_min);
+        fmt(c.play, sizeof c.play, play_min), fmt(c.away, sizeof c.away, away_min);
         if (extra) snprintf(c.extra_s, sizeof c.extra_s, "+%lld", extra);
         else c.extra_s[0] = 0;
         c.t = f->CalcTextSizeA(fs, FLT_MAX, 0, c.txt);
-        c.n = f->CalcTextSizeA(small, FLT_MAX, 0, c.next);
+        c.p = f->CalcTextSizeA(small, FLT_MAX, 0, c.play);
+        c.a = f->CalcTextSizeA(small, FLT_MAX, 0, c.away);
         c.e = f->CalcTextSizeA(small, FLT_MAX, 0, c.extra_s);
     }
-    float icon = small * 0.78f, gap = padx * 0.55f;  // (a little clock before the countdown: "next new day in")
-    float nw = c.next[0] ? gap + icon + gap * 0.6f + c.n.x : 0, ew = c.extra_s[0] ? gap + c.e.x : 0;
-    float w = c.t.x + nw + ew + 2 * padx;
+    float icon = small * 0.72f, gap = padx * 0.5f, seg = gap * 2;
+    float pw = c.play[0] ? icon + gap + c.p.x : 0, aw = c.away[0] ? icon + gap + c.a.x : 0;
+    float w2 = pw + aw + (pw > 0 && aw > 0 ? seg : 0), w1 = c.t.x + (c.extra_s[0] ? gap + c.e.x : 0);
+    bool two = w2 > 0;
+    float w = fmaxf(w1, w2) + 2 * padx, h = row1 + (two ? row2 : 0), r = row1 * 0.5f;
     float x, y;
-    // (right edge 14 of 1080 from the image's edge: with the countdown it stays clear of the touch B button's circle)
-    if (footer) x = gx + gw - 14 * s - w, y = gy + gh - 132 * s - h;  // (its bottom at 948 of 1080: the clock's digits start ~960)
+    // (right edge 14 of 1080 from the image's edge, bottom at 948 of 1080: the clock's digits start ~960)
+    if (footer) x = gx + gw - 14 * s - w, y = gy + gh - 132 * s - h;
     else x = (ds.x - w) * 0.5f, y = (touch_visible() ? 148 : 18) * s;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
-    const ImU32 cream = IM_COL32(251, 250, 242, 255), pale = IM_COL32(196, 223, 230, 255);
+    const ImU32 cream = IM_COL32(251, 250, 242, 255), pale = IM_COL32(214, 234, 238, 255), teal = IM_COL32(100, 171, 175, 240);
     dl->AddRectFilled(ImVec2(x + 1.5f * s, y + 2.5f * s), ImVec2(x + w + 1.5f * s, y + h + 2.5f * s), IM_COL32(20, 40, 45, 50), r);
-    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(100, 171, 175, 240), r);  // (the footer's teal)
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), teal, r);  // (the footer's teal)
     dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(250, 246, 224, 170), r, 0, 1.5f * s);  // (apart from the wave)
-    float cx = x + padx;
-    dl->AddText(f, fs, ImVec2(cx, y + (h - c.t.y) * 0.5f), cream, c.txt);
-    cx += c.t.x;
-    float sy = y + (h - c.n.y) * 0.5f + fs * 0.05f;  // (the small texts' baseline, a hair low as the game's)
-    if (c.next[0]) {
-        ImVec2 o(cx + gap + icon * 0.5f, y + h * 0.5f + s);
-        float ir = icon * 0.5f;
-        dl->AddCircle(o, ir, pale, 0, 1.6f * s);
-        dl->AddLine(o, ImVec2(o.x, o.y - ir * 0.62f), pale, 1.6f * s);
-        dl->AddLine(o, ImVec2(o.x + ir * 0.48f, o.y), pale, 1.6f * s);
-        cx += gap + icon + gap * 0.6f;
-        dl->AddText(f, small, ImVec2(cx, sy), pale, c.next);
-        cx += c.n.x;
+    // row 1, right-aligned like the clock under it: "Day N" (+ the debug +N)
+    float rx = x + w - padx;
+    if (c.extra_s[0]) {
+        dl->AddText(f, small, ImVec2(rx - c.e.x, y + (row1 - c.e.y) * 0.5f + fs * 0.06f), pale, c.extra_s);
+        rx -= c.e.x + gap;
     }
-    if (c.extra_s[0]) dl->AddText(f, small, ImVec2(cx + gap, sy), pale, c.extra_s);
+    dl->AddText(f, fs, ImVec2(rx - c.t.x, y + (row1 - c.t.y) * 0.5f), cream, c.txt);
+    if (!two) return;
+    // row 2: [clock] 14m   [moon] 5h10, right-aligned
+    float ty = y + row1 - 6 * s, cy = ty + small * 0.55f;
+    rx = x + w - padx;
+    float lw = 1.7f * s, ir = icon * 0.5f;
+    if (c.away[0]) {
+        dl->AddText(f, small, ImVec2(rx - c.a.x, ty), pale, c.away);
+        rx -= c.a.x + gap;
+        ImVec2 o(rx - ir, cy);  // a crescent: a pale disc with a teal one over it
+        dl->AddCircleFilled(o, ir, pale);
+        dl->AddCircleFilled(ImVec2(o.x + ir * 0.45f, o.y - ir * 0.3f), ir * 0.82f, teal);
+        rx -= icon + seg;
+    }
+    if (c.play[0]) {
+        dl->AddText(f, small, ImVec2(rx - c.p.x, ty), pale, c.play);
+        rx -= c.p.x + gap;
+        ImVec2 o(rx - ir, cy);
+        dl->AddCircle(o, ir, pale, 0, lw);
+        dl->AddLine(o, ImVec2(o.x, o.y - ir * 0.62f), pale, lw);
+        dl->AddLine(o, ImVec2(o.x + ir * 0.48f, o.y), pale, lw);
+    }
 }
 
 // Quit: back to the start screen (in game: the game reboots to it) or out to the desktop. Each asks first (progress

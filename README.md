@@ -86,12 +86,15 @@ moves one day at a time. **Time Flow** is an optional feature that lets days pas
 same sitting. It is off by default.
 
 - Two settings, each optional and usable together: **While playing** gives a new day after so many minutes of play, and
-  **While away** gives one for every so many hours the game was closed (added when you start it again). **Merge away
-  days** caps those, for example to one new day per 24 hours away, or at most one however long you were gone. When a
-  day comes you get the game's usual "new day" scene and the camp refreshes.
+  **While away** gives one for every so many hours the game is closed (added when you start it again; closed time
+  adds up over several closes). **Merge away days** caps those, for example to one new day per 24 hours away, or at
+  most one however long you were gone. When a day comes you get the game's usual "new day" scene and the camp refreshes.
+- Every new day, whatever brought it (either setting, "New day now" or a real midnight), starts both counts again from
+  zero, so a new day never comes right after another.
 - The clock and the lighting stay on real time, and so does the calendar (holidays and seasons follow the real date).
   Only the things that run on game days move ahead.
-- A small "Day N" badge next to the game's clock (with the time left until the next new day while playing) and a "Time Flow" page in the settings show what is going on. A
+- A small "Day N" badge next to the game's clock (with the play time left, a clock, and the closed time left, a moon,
+  until the next new day) and a "Time Flow" page in the settings show what is going on. A
   "New day now" button skips ahead once when you want.
 - **One thing to know:** the days it adds are written into your save. Turning Time Flow off keeps them, it does not
   take them back. A save that is far ahead of the real calendar will wait for the real date to catch up if you open

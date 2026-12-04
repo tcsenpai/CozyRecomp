@@ -694,8 +694,9 @@ void backend_represent(void) {
 }
 
 // ---- frame limiter (Video tab "Frame rate limit", eowrecomp.ini fps_cap = 60 | 30 | 0)
-// Without it the game presents as fast as it can (MAILBOX: 340-440 fps at the title, 50-68 in the world): frames reach
-// the screen unevenly, one refresh shown for 16.7 ms and the next for 33. Here each present waits for its slot on
+// Without it the game presents as fast as it can (MAILBOX: ~424 fps at the title, the GPU busy for frames nobody sees;
+// 57-59 in the camp). 60 caps that at no cost in evenness; 30 holds each image for exactly two refreshes, the steadiest
+// motion where the game can't keep 60 (measured: docs/private/COZY.md "Frame limiter"). Each present waits for its slot on
 // the display's vsync grid (the Choreographer's vsync time + EOWRECOMP_PACE_OFFSET_US, default 2 ms, so the image is
 // queued early in a refresh and the compositor takes it at the next one), one slot every 1 (60) or 2 (30) refreshes
 // of a 60 Hz panel. Absolute sleeps (clock_nanosleep TIMER_ABSTIME), drift-free: each target is put back on the grid.

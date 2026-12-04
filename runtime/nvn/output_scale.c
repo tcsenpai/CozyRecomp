@@ -24,10 +24,20 @@ static int g_dyn_n, g_dyn_gpu_n, g_dyn_good;
 static double g_dyn_cool_until, g_dyn_probe_wait = 5.0, g_dyn_probe_at;
 static double g_dyn_last_raise = -100;
 
+// The frame limiter (vulkan/device.c) sleeps before each present: what it slept is idle, not work, so the frame time
+// measured here leaves it out (with the limit at 60 the period alone is always ~16.7 ms and said nothing); and with a
+// 30 fps limit a frame only has to fit 33.3 ms. Set each frame before output_scale(): this frame's sleep, the target.
+static double g_lim_slept_ms, g_lim_target_ms = 1000.0 / 60;
+void output_scale_limiter(double slept_ms, double target_ms) {
+    g_lim_slept_ms = slept_ms;
+    g_lim_target_ms = target_ms > 0 ? target_ms : 1000.0 / 60;
+}
+
 static void dyn_update(double now, double gpu_ms) {
     double dt = g_last_t > 0 ? (now - g_last_t) * 1000.0 : 16.7;
     g_last_t = now;
     if (dt > 250) return;  // (loading, menus, a stall: not the GPU's steady state)
+    dt = fmax(0, dt - g_lim_slept_ms);  // the frame's work (period minus the limiter's sleep)
     g_dyn_dt_sum += dt;
     g_dyn_n++;
     if (gpu_ms >= 0) { g_dyn_gpu_sum += gpu_ms; g_dyn_gpu_n++; }
@@ -37,15 +47,16 @@ static void dyn_update(double now, double gpu_ms) {
     g_dyn_n = g_dyn_gpu_n = 0;
     if (now < g_dyn_cool_until) return;
     double prev = g_dyn;
-    bool slow = avg_dt > 17.4 || (avg_gpu >= 0 && avg_gpu > 14.5);
+    double tf = g_lim_target_ms / (1000.0 / 60);  // (thresholds in 60 fps terms: 17.4 ms of 16.7, scaled for 30)
+    bool slow = avg_dt > 17.4 * tf || (avg_gpu >= 0 && avg_gpu > 14.5 * tf);
     if (slow) {
-        g_dyn = fmax(0.5, g_dyn - (avg_dt > 22 ? 0.1 : 0.05));
+        g_dyn = fmax(0.5, g_dyn - (avg_dt > 22 * tf ? 0.1 : 0.05));
         g_dyn_good = 0;
         if (now - g_dyn_last_raise < 3.0) g_dyn_probe_wait = fmin(g_dyn_probe_wait * 2, 60.0);  // raised too eagerly
     } else if (g_dyn < 1.0) {
         g_dyn_good++;
         // with GPU timing: raise when there is clear headroom; without (Vulkan): probe upwards now and then
-        bool room = avg_gpu >= 0 ? avg_gpu < 10.5 && g_dyn_good >= 4 : now >= g_dyn_probe_at && g_dyn_good >= 2 * (int)g_dyn_probe_wait;
+        bool room = avg_gpu >= 0 ? avg_gpu < 10.5 * tf && g_dyn_good >= 4 : now >= g_dyn_probe_at && g_dyn_good >= 2 * (int)g_dyn_probe_wait;
         if (room) { g_dyn = fmin(1.0, g_dyn + 0.05); g_dyn_good = 0; g_dyn_last_raise = now; g_dyn_probe_at = now + g_dyn_probe_wait; }
     }
     g_dyn = round(g_dyn * 20) / 20;
